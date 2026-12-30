@@ -1,6 +1,6 @@
-using Siren.Core.Security;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
+using Siren.Core.Security;
 
 namespace Siren.Ipc;
 
@@ -13,17 +13,26 @@ public sealed class SirenIpc : IDisposable
     private readonly ICallGateProvider<string, object?> speakProvider;
     private readonly ICallGateProvider<int> versionProvider;
 
-    public SirenIpc(IDalamudPluginInterface pluginInterface, Action<string> onSpeak)
+    public SirenIpc(
+        IDalamudPluginInterface pluginInterface,
+        Func<bool> isIpcEnabled,
+        TokenBucketRateLimiter rateLimiter,
+        Action<string> onSpeak)
     {
         speakProvider = pluginInterface.GetIpcProvider<string, object?>(SpeakChannel);
         versionProvider = pluginInterface.GetIpcProvider<int>(VersionChannel);
 
         speakProvider.RegisterAction(rawText =>
         {
-            var sanitized = TextSanitizer.SanitizeText(rawText).Trim();
-            if (!string.IsNullOrEmpty(sanitized))
+            if (!isIpcEnabled() || !rateLimiter.TryAcquire())
             {
-                onSpeak(sanitized);
+                return;
+            }
+
+            var bounded = TextSanitizer.TruncateTtsText(rawText);
+            if (!string.IsNullOrEmpty(bounded))
+            {
+                onSpeak(bounded);
             }
         });
 

@@ -65,7 +65,8 @@ public sealed class OpenAiCompatibleTtsProvider : ITtsProvider
 
         if (!string.IsNullOrWhiteSpace(cfg.ApiKey))
         {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey.Trim());
+            var apiKey = TextSanitizer.ValidateHeaderSecret(cfg.ApiKey, "OpenAI API key");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         }
 
         using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);

@@ -226,10 +226,12 @@ dotnet build Siren/Siren.csproj --configuration Release -p:DalamudLibPath="$DALA
 
 ## Security Notes
 
-- Remote TTS endpoints require HTTPS unless you explicitly opt into insecure LAN HTTP.
-- API keys are masked in the UI, passed strictly in HTTP headers (never query strings), and redacted from error messages.
-- Cache files use SHA-256 hex filenames only (zero raw cast text in paths), atomic temp-file renames, symlink rejection, and a 16 MiB payload cap.
-- Regex dictionary rules run with a 50 ms timeout to prevent ReDoS stalls during encounters.
+- **Encrypted credential storage:** API keys and tokens are stored encrypted separately in `siren.secrets.json` using Windows/Wine CurrentUser DPAPI (`ProtectedData`) with domain entropy and buffer zeroization—never in plaintext inside `Siren.json`. Any legacy plaintext credentials found in `Siren.json` are migrated and scrubbed automatically on load.
+- **Strict transport security:** Remote TTS endpoints require **HTTPS** (TLS 1.2+ only) unless you explicitly opt into insecure LAN HTTP. Automatic HTTP redirects, cookies, and automatic decompression are disabled to prevent SSRF/credential forwarding and decompression bombs.
+- **Header & error hygiene:** API keys are masked in the UI, validated against control/CRLF characters, passed strictly in HTTP headers (never query strings), and redacted (raw, trimmed, and URL-encoded) from error messages. AWS SigV4 inputs are validated against delimiter injection.
+- **Filesystem & cache hardening:** Cache files use SHA-256 hex filenames only (zero raw cast text in paths), private atomic temp-file writes (`0700`/`0600` on POSIX), active and dangling symlink rejection, UNC/network path rejection on dictionary imports, bounded reads (16 MiB audio / 2 MiB dictionary / 5,000 rule cap), and WAV integrity verification with automatic corrupt-entry eviction.
+- **Abuse & DoS limits:** Third-party `Siren.Speak` IPC can be disabled in **Tracking**, enforces a token-bucket rate limit (10 burst / 5 per second), and truncates text to 500 characters. Regex dictionary rules enforce a 50 ms timeout, and both HTTP synthesis and audio playback are capped at 8 concurrent operations.
+- **UI & log safety:** Control and Unicode BiDi override/isolate characters are stripped from untrusted game/user/error text before display or speech.
 
 ## License
 

@@ -81,14 +81,20 @@ public sealed class AmazonPollyTtsProvider : ITtsProvider
         };
         request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
 
+        var accessKeyId = TextSanitizer.ValidateHeaderSecret(cfg.AccessKeyId, "AWS Access Key ID");
+        var secretAccessKey = TextSanitizer.ValidateHeaderSecret(cfg.SecretAccessKey, "AWS Secret Access Key");
+        var sessionToken = string.IsNullOrWhiteSpace(cfg.SessionToken)
+            ? null
+            : TextSanitizer.ValidateHeaderSecret(cfg.SessionToken, "AWS Session Token");
+
         AwsSigV4Signer.SignRequest(
             request,
             jsonBytes,
             region,
             "polly",
-            cfg.AccessKeyId.Trim(),
-            cfg.SecretAccessKey.Trim(),
-            cfg.SessionToken,
+            accessKeyId,
+            secretAccessKey,
+            sessionToken,
             clock());
 
         using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);

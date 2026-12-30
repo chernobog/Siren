@@ -6,8 +6,7 @@ on:
       - 'v*'
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -16,26 +15,28 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
-      DALAMUD_HOME: /tmp/dalamud-api15
+      DALAMUD_HOME: ${{ runner.temp }}/dalamud-api15
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 10.0.x
 
       - name: Download Dalamud API 15
         run: |
           mkdir -p "$DALAMUD_HOME"
-          curl -fsSL https://goatcorp.github.io/dalamud-distrib/latest.zip -o /tmp/dalamud.zip
-          unzip -qo /tmp/dalamud.zip -d "$DALAMUD_HOME"
-          rm -f /tmp/dalamud.zip
+          curl --proto '=https' --tlsv1.2 -fsSL https://goatcorp.github.io/dalamud-distrib/latest.zip -o "$RUNNER_TEMP/dalamud.zip"
+          unzip -qo "$RUNNER_TEMP/dalamud.zip" -d "$DALAMUD_HOME"
+          rm -f "$RUNNER_TEMP/dalamud.zip"
 
       - name: Run tests
         run: dotnet test Siren.Tests/Siren.Tests.csproj --configuration Release
@@ -43,15 +44,29 @@ jobs:
       - name: Build & package Release
         run: dotnet build Siren/Siren.csproj --configuration Release -p:DalamudLibPath="$DALAMUD_HOME/"
 
+      - name: Verify packaged zip contents
+        run: |
+          ZIP_PATH="$(find Siren/bin -name 'latest.zip' | head -n 1)"
+          test -n "$ZIP_PATH"
+          unzip -l "$ZIP_PATH" | grep -q 'Siren.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'Siren.Core.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'NAudio.Core.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'NAudio.WinMM.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'NLayer.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'NLayer.NAudioSupport.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'System.Security.Cryptography.ProtectedData.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'Siren.json'
+
       - name: Stage release artifacts and update repo.json
         id: meta
+        env:
+          REPO: ${{ github.repository }}
         run: |
           ZIP_PATH="$(find Siren/bin -name 'latest.zip' | head -n 1)"
           MANIFEST_PATH="$(find Siren/bin -name 'Siren.json' | head -n 1)"
           test -n "$ZIP_PATH" && test -n "$MANIFEST_PATH"
           cp "$ZIP_PATH" Siren.zip
           VERSION="$(jq -r '.AssemblyVersion' "$MANIFEST_PATH")"
-          REPO="${{ github.repository }}"
           URL="https://github.com/${REPO}/releases/download/v${VERSION}/Siren.zip"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           jq --arg v "$VERSION" --arg url "$URL" --arg repo "https://github.com/${REPO}" \
@@ -60,7 +75,7 @@ jobs:
           mv repo.json.tmp repo.json
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: Siren.zip
           tag_name: v${{ steps.meta.outputs.version }}
@@ -69,9 +84,15 @@ jobs:
           fail_on_unmatched_files: true
 
       - name: Commit updated repo.json
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp repo.json "$RUNNER_TEMP/repo.json"
+          git fetch origin main
+          git checkout -B main-update FETCH_HEAD
+          mv "$RUNNER_TEMP/repo.json" repo.json
           git add repo.json
-          git diff --cached --quiet || git commit -m "chore: update repo.json for v${{ steps.meta.outputs.version }}"
-          git push origin HEAD:main
+          git diff --cached --quiet || git commit -m "chore: update repo.json for v${RELEASE_VERSION}"
+          git push origin main-update:main

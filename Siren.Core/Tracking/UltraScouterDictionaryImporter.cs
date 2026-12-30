@@ -11,13 +11,11 @@ namespace Siren.Core.Tracking;
 public static class UltraScouterDictionaryImporter
 {
     public const int MaxDictionaryFileBytes = 2 * 1024 * 1024;
+    public const int MaxImportedRules = 5000;
 
     public static IReadOnlyList<DictionaryRule> ImportFromFile(string filePath)
     {
-        if (string.IsNullOrWhiteSpace(filePath))
-        {
-            throw new ArgumentException("Dictionary file path must not be empty.", nameof(filePath));
-        }
+        SafeFileHelper.EnsureNotUncPath(filePath);
 
         var fullPath = Path.GetFullPath(filePath);
         if (!File.Exists(fullPath))
@@ -62,6 +60,11 @@ public static class UltraScouterDictionaryImporter
             }
 
             var value = fields.Count > 1 ? TextSanitizer.SanitizeText(fields[1]).Trim() : string.Empty;
+
+            if (rules.Count >= MaxImportedRules)
+            {
+                throw new InvalidDataException($"Dictionary exceeds maximum allowed rule count of {MaxImportedRules}.");
+            }
 
             rules.Add(new DictionaryRule
             {

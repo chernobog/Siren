@@ -4,12 +4,14 @@ using System.Text;
 using System.Text.Json;
 using Siren.Core.Audio;
 using Siren.Core.Config;
+using Siren.Core.Security;
 
 namespace Siren.Core.Tts;
 
 public sealed class GoogleCloudTtsProvider : ITtsProvider
 {
     private static readonly Uri Endpoint = new("https://texttospeech.googleapis.com/v1/text:synthesize");
+    private static readonly int MaxBase64Chars = ((WavParser.MaxAudioBytes / 3) + 2) * 4;
     private readonly HttpClient httpClient;
 
     public GoogleCloudTtsProvider(HttpClient httpClient)
@@ -74,15 +76,23 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
         // Pass API key strictly via header, never in the URL query string.
         if (!string.IsNullOrWhiteSpace(cfg.BearerToken))
         {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.BearerToken.Trim());
+            var token = TextSanitizer.ValidateHeaderSecret(cfg.BearerToken, "Google Cloud OAuth bearer token");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         }
         else
         {
-            request.Headers.Add("X-Goog-Api-Key", cfg.ApiKey.Trim());
+            var apiKey = TextSanitizer.ValidateHeaderSecret(cfg.ApiKey, "Google Cloud API key");
+            request.Headers.Add("X-Goog-Api-Key", apiKey);
         }
 
         using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        var json = await HttpResponseHelper.ReadJsonStringAsync(response, "Google Cloud TTS", ct, cfg.ApiKey, cfg.BearerToken).ConfigureAwait(false);
+        var json = await HttpResponseHelper.ReadJsonStringAsync(
+            response,
+            "Google Cloud TTS",
+            HttpResponseHelper.MaxBase64JsonResponseBytes,
+            ct,
+            cfg.ApiKey,
+            cfg.BearerToken).ConfigureAwait(false);
 
         using var doc = JsonDocument.Parse(json);
         if (!doc.RootElement.TryGetProperty("audioContent", out var audioProp))
@@ -96,7 +106,21 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
             throw new InvalidDataException("Google Cloud TTS returned empty audioContent.");
         }
 
-        var bytes = Convert.FromBase64String(base64);
+        if (base64.Length > MaxBase64Chars)
+        {
+            throw new InvalidDataException("Google Cloud TTS decoded audio exceeds maximum allowed size.");
+        }
+
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(base64);
+        }
+        catch (FormatException ex)
+        {
+            throw new InvalidDataException("Google Cloud TTS returned invalid base64 audioContent.", ex);
+        }
+
         if (bytes.Length > WavParser.MaxAudioBytes)
         {
             throw new InvalidDataException("Google Cloud TTS decoded audio exceeds maximum allowed size.");

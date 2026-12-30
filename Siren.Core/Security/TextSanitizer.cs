@@ -58,8 +58,10 @@ public static class TextSanitizer
         return sb.ToString();
     }
 
+    public const int MaxTtsTextLength = 500;
+
     /// <summary>
-    /// Redacts known secret values from error messages before logging or displaying them.
+    /// Redacts known secret values (raw, trimmed, and URL-encoded) from error messages before logging or displaying them.
     /// </summary>
     public static string SanitizeError(string? message, params string?[] secrets)
     {
@@ -71,13 +73,36 @@ public static class TextSanitizer
 
         foreach (var secret in secrets)
         {
-            if (!string.IsNullOrEmpty(secret))
+            if (string.IsNullOrEmpty(secret))
             {
-                sanitized = sanitized.Replace(secret, "[REDACTED]", StringComparison.Ordinal);
+                continue;
+            }
+
+            sanitized = sanitized.Replace(secret, "[REDACTED]", StringComparison.Ordinal);
+
+            var trimmed = secret.Trim();
+            if (trimmed.Length > 0)
+            {
+                if (!string.Equals(trimmed, secret, StringComparison.Ordinal))
+                {
+                    sanitized = sanitized.Replace(trimmed, "[REDACTED]", StringComparison.Ordinal);
+                }
+
+                var escaped = Uri.EscapeDataString(trimmed);
+                if (!string.Equals(escaped, trimmed, StringComparison.Ordinal))
+                {
+                    sanitized = sanitized.Replace(escaped, "[REDACTED]", StringComparison.Ordinal);
+                }
             }
         }
 
         return sanitized.Length > 512 ? sanitized[..512] + "..." : sanitized;
+    }
+
+    public static string TruncateTtsText(string? input)
+    {
+        var sanitized = SanitizeText(input).Trim();
+        return sanitized.Length > MaxTtsTextLength ? sanitized[..MaxTtsTextLength] : sanitized;
     }
 
     /// <summary>
@@ -144,7 +169,7 @@ public static class TextSanitizer
         return IPAddress.TryParse(normalized, out var addr) && IPAddress.IsLoopback(addr);
     }
 
-    public static string ValidateSafeIdentifier(string value, string name)
+    public static string ValidateSafeIdentifier(string value, string name, int maxLength = 128)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
@@ -152,6 +177,11 @@ public static class TextSanitizer
         }
 
         var trimmed = value.Trim();
+        if (trimmed.Length > maxLength)
+        {
+            throw new ArgumentException($"{name} exceeds maximum length of {maxLength} characters.", name);
+        }
+
         foreach (var ch in trimmed)
         {
             var ok = (ch is >= 'a' and <= 'z')
@@ -161,6 +191,20 @@ public static class TextSanitizer
             if (!ok)
             {
                 throw new ArgumentException($"{name} contains disallowed characters.", name);
+            }
+        }
+
+        return trimmed;
+    }
+
+    public static string ValidateHeaderSecret(string value, string name)
+    {
+        var trimmed = value.Trim();
+        foreach (var ch in trimmed)
+        {
+            if (char.IsControl(ch))
+            {
+                throw new ArgumentException($"{name} contains disallowed control characters.", name);
             }
         }
 

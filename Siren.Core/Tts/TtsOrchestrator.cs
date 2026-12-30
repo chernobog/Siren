@@ -1,15 +1,21 @@
 using System.Collections.Concurrent;
 using Siren.Core.Audio;
 using Siren.Core.Config;
+using Siren.Core.Security;
 
 namespace Siren.Core.Tts;
 
-public sealed class TtsOrchestrator
+public sealed class TtsOrchestrator : IDisposable
 {
+    public const int MaxConcurrentSyntheses = 8;
+
     private readonly IReadOnlyDictionary<TtsProviderType, ITtsProvider> providers;
     private readonly AudioDiskCache diskCache;
     private readonly IAudioPlayer audioPlayer;
     private readonly ConcurrentDictionary<string, Task<AudioPayload>> inFlight = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim synthesisGate = new(MaxConcurrentSyntheses, MaxConcurrentSyntheses);
+    private readonly CancellationTokenSource shutdownCts = new();
+    private volatile bool disposed;
 
     public TtsOrchestrator(
         IEnumerable<ITtsProvider> providers,
@@ -38,9 +44,16 @@ public sealed class TtsOrchestrator
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        ObjectDisposedException.ThrowIf(disposed, this);
+
         if (string.IsNullOrWhiteSpace(text))
         {
             throw new ArgumentException("Text must not be empty.", nameof(text));
+        }
+
+        if (text.Length > TextSanitizer.MaxTtsTextLength)
+        {
+            throw new ArgumentException($"Text exceeds maximum allowed length of {TextSanitizer.MaxTtsTextLength} characters.", nameof(text));
         }
 
         var provider = GetActiveProvider(settings.ActiveProvider);
@@ -81,6 +94,19 @@ public sealed class TtsOrchestrator
 
     public long GetCacheSizeBytes() => diskCache.GetTotalSizeBytes();
 
+    public void Dispose()
+    {
+        if (disposed)
+        {
+            return;
+        }
+
+        disposed = true;
+        shutdownCts.Cancel();
+        shutdownCts.Dispose();
+        synthesisGate.Dispose();
+    }
+
     private async Task<AudioPayload> FetchAndCacheAsync(
         ITtsProvider provider,
         string providerId,
@@ -92,15 +118,44 @@ public sealed class TtsOrchestrator
         try
         {
             var timeout = TimeSpan.FromSeconds(Math.Clamp(settings.RequestTimeoutSeconds, 3, 60));
-            using var timeoutCts = new CancellationTokenSource(timeout);
-            var payload = await provider.SynthesizeAsync(text, settings, timeoutCts.Token).ConfigureAwait(false);
-
-            if (settings.EnableDiskCache)
+            CancellationTokenSource linkedCts;
+            try
             {
-                diskCache.Store(providerId, cacheKey, text, payload, settings.MaxDiskCacheMegabytes);
+                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(shutdownCts.Token);
+            }
+            catch (ObjectDisposedException)
+            {
+                throw new OperationCanceledException();
             }
 
-            return payload;
+            using (linkedCts)
+            {
+                linkedCts.CancelAfter(timeout);
+
+                await synthesisGate.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+                try
+                {
+                    var payload = await provider.SynthesizeAsync(text, settings, linkedCts.Token).ConfigureAwait(false);
+
+                    if (settings.EnableDiskCache)
+                    {
+                        diskCache.Store(providerId, cacheKey, text, payload, settings.MaxDiskCacheMegabytes);
+                    }
+
+                    return payload;
+                }
+                finally
+                {
+                    try
+                    {
+                        synthesisGate.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Orchestrator was disposed while synthesis was in flight.
+                    }
+                }
+            }
         }
         finally
         {

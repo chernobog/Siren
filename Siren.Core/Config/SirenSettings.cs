@@ -140,6 +140,9 @@ public sealed class SirenSettings
     public int MaxDiskCacheMegabytes { get; set; } = 100;
     public int RequestTimeoutSeconds { get; set; } = 15;
 
+    // IPC
+    public bool EnableIpc { get; set; } = true;
+
     // Optional lightweight ImGui overlay (OFF by default since user uses IINACT)
     public bool OverlayEnabled { get; set; }
     public bool OverlayLocked { get; set; }
@@ -150,4 +153,129 @@ public sealed class SirenSettings
     public float OverlayScale { get; set; } = 1.0f;
     public float OverlayOpacity { get; set; } = 0.85f;
     public int OverlayMaxBars { get; set; } = 4;
+
+    public SirenSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        CombatOnly = CombatOnly,
+        MinCastTimeSeconds = MinCastTimeSeconds,
+        DebounceMilliseconds = DebounceMilliseconds,
+        WatchTarget = WatchTarget,
+        WatchFocusTarget = WatchFocusTarget,
+        WatchTargetOfTarget = WatchTargetOfTarget,
+        WatchBosses = WatchBosses,
+        BossHpMultiplier = BossHpMultiplier,
+        BossMinAbsoluteHp = BossMinAbsoluteHp,
+        CalloutTemplate = CalloutTemplate,
+        InterruptPrefix = InterruptPrefix,
+        PhysicalPrefix = PhysicalPrefix,
+        MagicPrefix = MagicPrefix,
+        UnaspectedPrefix = UnaspectedPrefix,
+        IncludeDamageTypePrefix = IncludeDamageTypePrefix,
+        IncludeInterruptPrefix = IncludeInterruptPrefix,
+        AnnounceUnknownActions = AnnounceUnknownActions,
+        DictionaryRules = DictionaryRules.Select(r => new DictionaryRule
+        {
+            Enabled = r.Enabled,
+            MatchKind = r.MatchKind,
+            Pattern = r.Pattern,
+            Replacement = r.Replacement,
+            Mute = r.Mute,
+        }).ToList(),
+        ActiveProvider = ActiveProvider,
+        OpenAi = new OpenAiTtsConfig
+        {
+            BaseUrl = OpenAi.BaseUrl,
+            ApiKey = OpenAi.ApiKey,
+            Model = OpenAi.Model,
+            Voice = OpenAi.Voice,
+            Speed = OpenAi.Speed,
+            ResponseFormat = OpenAi.ResponseFormat,
+            AllowInsecureLocalHttp = OpenAi.AllowInsecureLocalHttp,
+            AllowInsecureLanHttp = OpenAi.AllowInsecureLanHttp,
+        },
+        Voicevox = new VoicevoxTtsConfig
+        {
+            BaseUrl = Voicevox.BaseUrl,
+            SpeakerId = Voicevox.SpeakerId,
+            SpeedScale = Voicevox.SpeedScale,
+            PitchScale = Voicevox.PitchScale,
+            IntonationScale = Voicevox.IntonationScale,
+            VolumeScale = Voicevox.VolumeScale,
+            AllowInsecureLocalHttp = Voicevox.AllowInsecureLocalHttp,
+            AllowInsecureLanHttp = Voicevox.AllowInsecureLanHttp,
+        },
+        GoogleCloud = new GoogleCloudTtsConfig
+        {
+            ApiKey = GoogleCloud.ApiKey,
+            BearerToken = GoogleCloud.BearerToken,
+            LanguageCode = GoogleCloud.LanguageCode,
+            VoiceName = GoogleCloud.VoiceName,
+            AudioEncoding = GoogleCloud.AudioEncoding,
+            SpeakingRate = GoogleCloud.SpeakingRate,
+            Pitch = GoogleCloud.Pitch,
+        },
+        AmazonPolly = new AmazonPollyTtsConfig
+        {
+            Region = AmazonPolly.Region,
+            AccessKeyId = AmazonPolly.AccessKeyId,
+            SecretAccessKey = AmazonPolly.SecretAccessKey,
+            SessionToken = AmazonPolly.SessionToken,
+            VoiceId = AmazonPolly.VoiceId,
+            Engine = AmazonPolly.Engine,
+            LanguageCode = AmazonPolly.LanguageCode,
+            OutputFormat = AmazonPolly.OutputFormat,
+            SampleRate = AmazonPolly.SampleRate,
+        },
+        AzureSpeech = new AzureSpeechTtsConfig
+        {
+            Region = AzureSpeech.Region,
+            SubscriptionKey = AzureSpeech.SubscriptionKey,
+            VoiceName = AzureSpeech.VoiceName,
+            Language = AzureSpeech.Language,
+            OutputFormat = AzureSpeech.OutputFormat,
+            ProsodyRate = AzureSpeech.ProsodyRate,
+            ProsodyPitch = AzureSpeech.ProsodyPitch,
+        },
+        ElevenLabs = new ElevenLabsTtsConfig
+        {
+            ApiKey = ElevenLabs.ApiKey,
+            VoiceId = ElevenLabs.VoiceId,
+            ModelId = ElevenLabs.ModelId,
+            OutputFormat = ElevenLabs.OutputFormat,
+            Stability = ElevenLabs.Stability,
+            SimilarityBoost = ElevenLabs.SimilarityBoost,
+            Speed = ElevenLabs.Speed,
+        },
+        OutputDeviceNumber = OutputDeviceNumber,
+        Volume = Volume,
+        QueueSpeech = QueueSpeech,
+        EnableDiskCache = EnableDiskCache,
+        MaxDiskCacheMegabytes = MaxDiskCacheMegabytes,
+        RequestTimeoutSeconds = RequestTimeoutSeconds,
+        EnableIpc = EnableIpc,
+        OverlayEnabled = OverlayEnabled,
+        OverlayLocked = OverlayLocked,
+        OverlayPreviewDummy = OverlayPreviewDummy,
+        OverlayShowIcon = OverlayShowIcon,
+        OverlayShowDamageType = OverlayShowDamageType,
+        OverlayShowRemainingTime = OverlayShowRemainingTime,
+        OverlayScale = OverlayScale,
+        OverlayOpacity = OverlayOpacity,
+        OverlayMaxBars = OverlayMaxBars,
+    };
+
+    public SirenSettings WithoutSecrets()
+    {
+        var copy = Clone();
+        copy.OpenAi.ApiKey = string.Empty;
+        copy.GoogleCloud.ApiKey = string.Empty;
+        copy.GoogleCloud.BearerToken = string.Empty;
+        copy.AmazonPolly.AccessKeyId = string.Empty;
+        copy.AmazonPolly.SecretAccessKey = string.Empty;
+        copy.AmazonPolly.SessionToken = string.Empty;
+        copy.AzureSpeech.SubscriptionKey = string.Empty;
+        copy.ElevenLabs.ApiKey = string.Empty;
+        return copy;
+    }
 }

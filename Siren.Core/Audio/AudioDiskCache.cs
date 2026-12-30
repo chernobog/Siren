@@ -63,7 +63,21 @@ public sealed class AudioDiskCache
             var bytes = await SafeFileHelper.ReadBytesBoundedAsync(fullPath, MaxCacheFileBytes, ct).ConfigureAwait(false);
             if (bytes.Length == 0)
             {
+                SafeFileHelper.TryDeleteFile(fullPath);
                 continue;
+            }
+
+            if (format == AudioContainerFormat.Wav)
+            {
+                try
+                {
+                    _ = WavParser.Parse(bytes);
+                }
+                catch (InvalidDataException)
+                {
+                    SafeFileHelper.TryDeleteFile(fullPath);
+                    continue;
+                }
             }
 
             try

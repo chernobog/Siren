@@ -31,6 +31,7 @@ public sealed class ConfigWindow : Window, IDisposable
     private static readonly string[] ElevenFormats = ["mp3_44100_128", "mp3_44100_192", "pcm_24000", "pcm_22050", "pcm_16000"];
 
     private readonly Configuration configuration;
+    private readonly Action saveConfig;
     private readonly CastTracker tracker;
     private readonly TtsOrchestrator orchestrator;
     private readonly IAudioPlayer audioPlayer;
@@ -44,9 +45,9 @@ public sealed class ConfigWindow : Window, IDisposable
     private string testText = "Tank buster incoming";
     private string importPath = string.Empty;
     private string importMessage = string.Empty;
-    private string speakerFetchMessage = string.Empty;
+    private volatile string speakerFetchMessage = string.Empty;
     private volatile bool isFetchingSpeakers;
-    private IReadOnlyList<VoicevoxSpeakerInfo> voicevoxSpeakers = [];
+    private volatile IReadOnlyList<VoicevoxSpeakerInfo> voicevoxSpeakers = [];
     private int newRuleMatchKind = (int)DictionaryMatchKind.ExactName;
     private string newRulePattern = string.Empty;
     private string newRuleReplacement = string.Empty;
@@ -55,6 +56,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
     public ConfigWindow(
         Configuration configuration,
+        Action saveConfig,
         CastTracker tracker,
         TtsOrchestrator orchestrator,
         IAudioPlayer audioPlayer,
@@ -65,6 +67,7 @@ public sealed class ConfigWindow : Window, IDisposable
         : base("Siren Settings###SirenConfig")
     {
         this.configuration = configuration;
+        this.saveConfig = saveConfig;
         this.tracker = tracker;
         this.orchestrator = orchestrator;
         this.audioPlayer = audioPlayer;
@@ -97,7 +100,7 @@ public sealed class ConfigWindow : Window, IDisposable
         if (ImGui.Checkbox("Enable Siren", ref enabled))
         {
             s.Enabled = enabled;
-            configuration.Save();
+            saveConfig();
         }
 
         ImGui.SameLine();
@@ -228,9 +231,16 @@ public sealed class ConfigWindow : Window, IDisposable
             changed = true;
         }
 
+        var enableIpc = s.EnableIpc;
+        if (ImGui.Checkbox("Allow third-party plugin IPC (Siren.Speak)", ref enableIpc))
+        {
+            s.EnableIpc = enableIpc;
+            changed = true;
+        }
+
         if (changed)
         {
-            configuration.Save();
+            saveConfig();
         }
 
         ImGui.Separator();
@@ -369,7 +379,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (changed)
         {
-            configuration.Save();
+            saveConfig();
         }
 
         ImGui.Separator();
@@ -382,7 +392,7 @@ public sealed class ConfigWindow : Window, IDisposable
             {
                 var imported = UltraScouterDictionaryImporter.ImportFromFile(importPath);
                 s.DictionaryRules.AddRange(imported);
-                configuration.Save();
+                saveConfig();
                 importMessage = $"Imported {imported.Count} rules.";
             }
             catch (Exception ex)
@@ -429,7 +439,7 @@ public sealed class ConfigWindow : Window, IDisposable
                 newRuleReplacement = string.Empty;
                 newRuleMute = false;
                 newRuleError = string.Empty;
-                configuration.Save();
+                saveConfig();
             }
         }
 
@@ -468,7 +478,7 @@ public sealed class ConfigWindow : Window, IDisposable
             if (ImGui.Checkbox("##On", ref ruleEnabled))
             {
                 rule.Enabled = ruleEnabled;
-                configuration.Save();
+                saveConfig();
             }
 
             ImGui.TableSetColumnIndex(1);
@@ -506,12 +516,12 @@ public sealed class ConfigWindow : Window, IDisposable
         if (swapA >= 0 && swapB >= 0)
         {
             (s.DictionaryRules[swapA], s.DictionaryRules[swapB]) = (s.DictionaryRules[swapB], s.DictionaryRules[swapA]);
-            configuration.Save();
+            saveConfig();
         }
         else if (removeIdx >= 0)
         {
             s.DictionaryRules.RemoveAt(removeIdx);
-            configuration.Save();
+            saveConfig();
         }
     }
 
@@ -521,9 +531,10 @@ public sealed class ConfigWindow : Window, IDisposable
         if (ImGui.Combo("TTS Provider", ref providerIdx, ProviderLabels, ProviderLabels.Length))
         {
             s.ActiveProvider = (TtsProviderType)providerIdx;
-            configuration.Save();
+            saveConfig();
         }
 
+        ImGui.TextDisabled("API keys are stored encrypted separately in siren.secrets.json (never in Siren.json).");
         ImGui.Separator();
 
         var changed = s.ActiveProvider switch
@@ -611,7 +622,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (changed)
         {
-            configuration.Save();
+            saveConfig();
         }
 
         ImGui.Separator();
@@ -712,14 +723,16 @@ public sealed class ConfigWindow : Window, IDisposable
             }
         }
 
-        if (!string.IsNullOrEmpty(speakerFetchMessage))
+        var fetchMsg = speakerFetchMessage;
+        if (!string.IsNullOrEmpty(fetchMsg))
         {
-            ImGui.TextDisabled(speakerFetchMessage);
+            ImGui.TextDisabled(fetchMsg);
         }
 
-        if (voicevoxSpeakers.Count > 0)
+        var speakersSnapshot = voicevoxSpeakers;
+        if (speakersSnapshot.Count > 0)
         {
-            var options = voicevoxSpeakers
+            var options = speakersSnapshot
                 .SelectMany(sp => sp.Styles.Select(st => (Id: st.Id, Label: $"{sp.Name} - {st.Name} ({st.Id})")))
                 .ToArray();
 
@@ -774,7 +787,7 @@ public sealed class ConfigWindow : Window, IDisposable
             }
             catch (Exception ex)
             {
-                speakerFetchMessage = $"Failed: {TextSanitizer.SanitizeText(ex.Message)}";
+                speakerFetchMessage = $"Failed: {TextSanitizer.SanitizeError(ex.Message)}";
             }
             finally
             {
@@ -893,7 +906,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (changed)
         {
-            configuration.Save();
+            saveConfig();
         }
     }
 
@@ -921,7 +934,7 @@ public sealed class ConfigWindow : Window, IDisposable
             });
         }
 
-        configuration.Save();
+        saveConfig();
         setStatus($"Muted Action #{actionId}.");
     }
 }

@@ -20,6 +20,14 @@ public static class AwsSigV4Signer
         ArgumentNullException.ThrowIfNull(request.RequestUri);
         ArgumentNullException.ThrowIfNull(payloadBytes);
 
+        RejectControlChars(region, nameof(region));
+        RejectControlChars(service, nameof(service));
+        RejectControlChars(accessKeyId, nameof(accessKeyId));
+        if (!string.IsNullOrEmpty(sessionToken))
+        {
+            RejectControlChars(sessionToken, nameof(sessionToken));
+        }
+
         var amzDate = utcNow.UtcDateTime.ToString("yyyyMMddTHHmmssZ", CultureInfo.InvariantCulture);
         var dateStamp = utcNow.UtcDateTime.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
         var payloadHash = Convert.ToHexStringLower(SHA256.HashData(payloadBytes));
@@ -195,5 +203,21 @@ public static class AwsSigV4Signer
         }
 
         return sb.ToString();
+    }
+
+    private static void RejectControlChars(string? value, string name)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            throw new ArgumentException($"{name} must not be empty.", name);
+        }
+
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                throw new ArgumentException($"{name} contains disallowed control characters.", name);
+            }
+        }
     }
 }

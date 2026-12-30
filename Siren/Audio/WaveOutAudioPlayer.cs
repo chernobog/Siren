@@ -8,7 +8,10 @@ namespace Siren.Audio;
 
 public sealed class WaveOutAudioPlayer : IAudioPlayer
 {
+    public const int MaxConcurrentPlaybacks = 8;
+
     private readonly SemaphoreSlim queueGate = new(1, 1);
+    private readonly SemaphoreSlim concurrencyGate = new(MaxConcurrentPlaybacks, MaxConcurrentPlaybacks);
     private readonly Lock activeLock = new();
     private readonly HashSet<PlaybackHandle> activeHandles = [];
     private volatile bool disposed;
@@ -61,16 +64,23 @@ public sealed class WaveOutAudioPlayer : IAudioPlayer
             await queueGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await PlayInternalAsync(payload, options, ct).ConfigureAwait(false);
+                await PlayWithConcurrencyLimitAsync(payload, options, ct).ConfigureAwait(false);
             }
             finally
             {
-                queueGate.Release();
+                try
+                {
+                    queueGate.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Player disposed while queued.
+                }
             }
         }
         else
         {
-            await PlayInternalAsync(payload, options, ct).ConfigureAwait(false);
+            await PlayWithConcurrencyLimitAsync(payload, options, ct).ConfigureAwait(false);
         }
     }
 
@@ -98,6 +108,27 @@ public sealed class WaveOutAudioPlayer : IAudioPlayer
         disposed = true;
         StopAll();
         queueGate.Dispose();
+        concurrencyGate.Dispose();
+    }
+
+    private async Task PlayWithConcurrencyLimitAsync(AudioPayload payload, AudioPlaybackOptions options, CancellationToken ct)
+    {
+        await concurrencyGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await PlayInternalAsync(payload, options, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                concurrencyGate.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Player disposed while active.
+            }
+        }
     }
 
     private async Task PlayInternalAsync(AudioPayload payload, AudioPlaybackOptions options, CancellationToken ct)
