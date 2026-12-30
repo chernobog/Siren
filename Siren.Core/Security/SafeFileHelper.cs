@@ -54,16 +54,39 @@ public static class SafeFileHelper
         return fullPath;
     }
 
+    public static void EnsureNotUncPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            throw new ArgumentException("Path must not be empty.", nameof(path));
+        }
+
+        foreach (var ch in path)
+        {
+            if (char.IsControl(ch))
+            {
+                throw new ArgumentException("Path contains control characters.", nameof(path));
+            }
+        }
+
+        if (path.StartsWith(@"\\", StringComparison.Ordinal)
+            || path.StartsWith("//", StringComparison.Ordinal))
+        {
+            throw new UnauthorizedAccessException("UNC/network paths are not allowed.");
+        }
+    }
+
     public static void EnsureNotSymlink(string path)
     {
+        // Do not gate LinkTarget on Exists so dangling symlinks are also rejected.
         var info = new FileInfo(path);
-        if (info.Exists && (info.Attributes.HasFlag(FileAttributes.ReparsePoint) || info.LinkTarget is not null))
+        if (info.LinkTarget is not null || (info.Exists && info.Attributes.HasFlag(FileAttributes.ReparsePoint)))
         {
             throw new UnauthorizedAccessException($"Refusing to access symlink or reparse point: {path}");
         }
 
         var dirInfo = new DirectoryInfo(path);
-        if (dirInfo.Exists && (dirInfo.Attributes.HasFlag(FileAttributes.ReparsePoint) || dirInfo.LinkTarget is not null))
+        if (dirInfo.LinkTarget is not null || (dirInfo.Exists && dirInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)))
         {
             throw new UnauthorizedAccessException($"Refusing to access symlink directory: {path}");
         }
@@ -72,9 +95,29 @@ public static class SafeFileHelper
     public static void EnsureDirectoryNotSymlink(string directoryPath)
     {
         var dirInfo = new DirectoryInfo(directoryPath);
-        if (dirInfo.Exists && (dirInfo.Attributes.HasFlag(FileAttributes.ReparsePoint) || dirInfo.LinkTarget is not null))
+        if (dirInfo.LinkTarget is not null || (dirInfo.Exists && dirInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)))
         {
             throw new UnauthorizedAccessException($"Refusing to use symlink directory: {directoryPath}");
+        }
+    }
+
+    public static void CreatePrivateDirectory(string directoryPath)
+    {
+        EnsureDirectoryNotSymlink(directoryPath);
+        if (Directory.Exists(directoryPath))
+        {
+            return;
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(
+                directoryPath,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        else
+        {
+            Directory.CreateDirectory(directoryPath);
         }
     }
 
@@ -169,16 +212,27 @@ public static class SafeFileHelper
         var directory = Path.GetDirectoryName(destinationPath)
                         ?? throw new ArgumentException("Destination path must include a directory.", nameof(destinationPath));
 
-        EnsureDirectoryNotSymlink(directory);
-        Directory.CreateDirectory(directory);
+        CreatePrivateDirectory(directory);
         EnsureNotSymlink(destinationPath);
 
         var tempName = $".tmp-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12))}";
         var tempPath = Path.Combine(directory, tempName);
 
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
         try
         {
-            using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var fs = new FileStream(tempPath, options))
             {
                 fs.Write(data);
                 fs.Flush(flushToDisk: true);

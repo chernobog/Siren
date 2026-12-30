@@ -48,7 +48,8 @@ public sealed class AzureSpeechTtsProvider : ITtsProvider
         }
 
         var region = TextSanitizer.ValidateSafeIdentifier(cfg.Region, "Azure region");
-        var outputFormat = NormalizeOutputFormat(cfg.OutputFormat);
+        var outputFormat = TextSanitizer.ValidateSafeIdentifier(NormalizeOutputFormat(cfg.OutputFormat), "Azure output format", 64);
+        var subscriptionKey = TextSanitizer.ValidateHeaderSecret(cfg.SubscriptionKey, "Azure subscription key");
         var endpoint = new Uri($"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1");
 
         var ssml = BuildSsml(text, cfg.Language, cfg.VoiceName, cfg.ProsodyRate, cfg.ProsodyPitch);
@@ -57,7 +58,7 @@ public sealed class AzureSpeechTtsProvider : ITtsProvider
         {
             Content = new StringContent(ssml, Encoding.UTF8, "application/ssml+xml"),
         };
-        request.Headers.Add("Ocp-Apim-Subscription-Key", cfg.SubscriptionKey.Trim());
+        request.Headers.Add("Ocp-Apim-Subscription-Key", subscriptionKey);
         request.Headers.Add("X-Microsoft-OutputFormat", outputFormat);
         request.Headers.UserAgent.ParseAdd("Siren/0.1");
 

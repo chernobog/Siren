@@ -68,7 +68,8 @@ public sealed class ElevenLabsTtsProvider : ITtsProvider
         {
             Content = new StringContent(bodyJson, Encoding.UTF8, "application/json"),
         };
-        request.Headers.Add("xi-api-key", cfg.ApiKey.Trim());
+        var apiKey = TextSanitizer.ValidateHeaderSecret(cfg.ApiKey, "ElevenLabs API key");
+        request.Headers.Add("xi-api-key", apiKey);
 
         using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         var bytes = await HttpResponseHelper.ReadAudioBytesAsync(response, "ElevenLabs", ct, cfg.ApiKey).ConfigureAwait(false);

@@ -1,3 +1,8 @@
+using Dalamud.Game.Command;
+using Dalamud.Interface.Windowing;
+using Dalamud.IoC;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
 using Siren.Audio;
 using Siren.Core.Audio;
 using Siren.Core.Security;
@@ -5,12 +10,8 @@ using Siren.Core.Tracking;
 using Siren.Core.Tts;
 using Siren.Game;
 using Siren.Ipc;
+using Siren.Security;
 using Siren.Windows;
-using Dalamud.Game.Command;
-using Dalamud.Interface.Windowing;
-using Dalamud.IoC;
-using Dalamud.Plugin;
-using Dalamud.Plugin.Services;
 
 namespace Siren;
 
@@ -30,6 +31,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IFramework Framework { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
 
+    private readonly SecretStore secretStore;
     private readonly Configuration configuration;
     private readonly CastTracker tracker;
     private readonly DalamudCastSource castSource;
@@ -46,15 +48,13 @@ public sealed class Plugin : IDalamudPlugin
 
     public Plugin()
     {
-        configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        var configDir = PluginInterface.GetPluginConfigDirectory();
+        secretStore = new SecretStore(configDir, new DpapiSecretProtector());
+        configuration = Configuration.Load(PluginInterface, secretStore, Log);
         tracker = new CastTracker();
         castSource = new DalamudCastSource(ClientState, Condition, TargetManager, ObjectTable, DataManager);
 
-        httpClient = new HttpClient
-        {
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
-        httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("Siren/0.1");
+        httpClient = SafeHttpClientFactory.Create("Siren/0.1");
 
         var voicevoxProvider = new VoicevoxTtsProvider(httpClient);
         ITtsProvider[] providers =
@@ -67,15 +67,20 @@ public sealed class Plugin : IDalamudPlugin
             new ElevenLabsTtsProvider(httpClient),
         ];
 
-        var cacheDir = Path.Combine(PluginInterface.GetPluginConfigDirectory(), "tts-cache");
+        var cacheDir = Path.Combine(configDir, "tts-cache");
         var diskCache = new AudioDiskCache(cacheDir);
         audioPlayer = new WaveOutAudioPlayer();
         orchestrator = new TtsOrchestrator(providers, diskCache, audioPlayer);
 
-        ipc = new SirenIpc(PluginInterface, QueueSpeak);
+        ipc = new SirenIpc(
+            PluginInterface,
+            () => configuration.Settings.EnableIpc,
+            new TokenBucketRateLimiter(capacity: 10, refillPerSecond: 5.0),
+            QueueSpeak);
 
         configWindow = new ConfigWindow(
             configuration,
+            SaveConfiguration,
             tracker,
             orchestrator,
             audioPlayer,
@@ -122,10 +127,13 @@ public sealed class Plugin : IDalamudPlugin
         windowSystem.RemoveAllWindows();
         configWindow.Dispose();
         overlayWindow.Dispose();
+        orchestrator.Dispose();
         audioPlayer.Dispose();
         httpClient.Dispose();
         shutdownCts.Dispose();
     }
+
+    private void SaveConfiguration() => configuration.Save(secretStore, Log);
 
     private void OnFrameworkUpdate(IFramework framework)
     {
@@ -156,15 +164,22 @@ public sealed class Plugin : IDalamudPlugin
 
     private void QueueSpeak(string text)
     {
-        var settings = configuration.Settings;
+        var bounded = TextSanitizer.TruncateTtsText(text);
+        if (string.IsNullOrEmpty(bounded))
+        {
+            return;
+        }
+
+        // Snapshot settings on caller thread so background synthesis never sees torn UI mutations.
+        var settingsSnapshot = configuration.Settings.Clone();
         var token = shutdownCts.Token;
 
         _ = Task.Run(async () =>
         {
             try
             {
-                await orchestrator.SpeakAsync(text, settings, token).ConfigureAwait(false);
-                lastStatus = $"Spoke: {TextSanitizer.SanitizeText(text)}";
+                await orchestrator.SpeakAsync(bounded, settingsSnapshot, token).ConfigureAwait(false);
+                lastStatus = $"Spoke: {bounded}";
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -174,14 +189,14 @@ public sealed class Plugin : IDalamudPlugin
             {
                 var safeMessage = TextSanitizer.SanitizeError(
                     ex.Message,
-                    settings.OpenAi.ApiKey,
-                    settings.GoogleCloud.ApiKey,
-                    settings.GoogleCloud.BearerToken,
-                    settings.AmazonPolly.AccessKeyId,
-                    settings.AmazonPolly.SecretAccessKey,
-                    settings.AmazonPolly.SessionToken,
-                    settings.AzureSpeech.SubscriptionKey,
-                    settings.ElevenLabs.ApiKey);
+                    settingsSnapshot.OpenAi.ApiKey,
+                    settingsSnapshot.GoogleCloud.ApiKey,
+                    settingsSnapshot.GoogleCloud.BearerToken,
+                    settingsSnapshot.AmazonPolly.AccessKeyId,
+                    settingsSnapshot.AmazonPolly.SecretAccessKey,
+                    settingsSnapshot.AmazonPolly.SessionToken,
+                    settingsSnapshot.AzureSpeech.SubscriptionKey,
+                    settingsSnapshot.ElevenLabs.ApiKey);
 
                 lastStatus = $"TTS error: {safeMessage}";
                 Log.Warning("TTS playback failed: {Message}", safeMessage);
@@ -201,7 +216,7 @@ public sealed class Plugin : IDalamudPlugin
         if (trimmed.Equals("toggle", StringComparison.OrdinalIgnoreCase))
         {
             configuration.Settings.Enabled = !configuration.Settings.Enabled;
-            configuration.Save();
+            SaveConfiguration();
             lastStatus = configuration.Settings.Enabled ? "Enabled" : "Paused";
             return;
         }
@@ -215,7 +230,7 @@ public sealed class Plugin : IDalamudPlugin
 
         if (trimmed.StartsWith("speak ", StringComparison.OrdinalIgnoreCase))
         {
-            var phrase = TextSanitizer.SanitizeText(trimmed[6..]).Trim();
+            var phrase = TextSanitizer.TruncateTtsText(trimmed[6..]);
             if (!string.IsNullOrEmpty(phrase))
             {
                 QueueSpeak(phrase);
