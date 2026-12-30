@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows7.0": {
+      "DalamudPackager": {
+        "type": "Direct",
+        "requested": "[15.0.0, )",
+        "resolved": "15.0.0",
+        "contentHash": "411vwC8/X8Z/sQ2TI6v3SvOn66xFPeOjFn3Zn+h0d3Ox2t1kFm66AhDvmx/qcMwVrR+Hidxj0dadpQ2dgyXMBQ=="
+      },
+      "DotNet.ReproducibleBuilds": {
+        "type": "Direct",
+        "requested": "[1.2.39, )",
+        "resolved": "1.2.39",
+        "contentHash": "fcFN01tDTIQqDuTwr1jUQK/geofiwjG5DycJQOnC72i1SsLAk1ELe+apBOuZ11UMQG8YKFZG1FgvjZPbqHyatg=="
+      },
+      "NAudio.WinMM": {
+        "type": "Direct",
+        "requested": "[3.4.0, )",
+        "resolved": "3.4.0",
+        "contentHash": "6+AgTkt+XV63JWOLz51fNt2t0Q6Z3xa7CaiNNYiJBjHQSi1Tbh8ZQdmJ6koJNYI3xXoUgmYjPvWfHsi4Nap+Og==",
+        "dependencies": {
+          "NAudio.Core": "3.4.0",
+          "NAudio.Midi": "3.4.0"
+        }
+      },
+      "NLayer.NAudioSupport": {
+        "type": "Direct",
+        "requested": "[3.1.1, )",
+        "resolved": "3.1.1",
+        "contentHash": "xGVLFvO6zYL1jSxdWWT9BIm5YxoWgSsvUtgTDjya+E0SXelKXk4pnZfOBqvZXBxwn8Yn51ZKM78LBRjAs+iSTA==",
+        "dependencies": {
+          "NAudio.Core": "3.0.1",
+          "NLayer": "3.1.1"
+        }
+      },
+      "NAudio.Core": {
+        "type": "Transitive",
+        "resolved": "3.4.0",
+        "contentHash": "O3zk7vTHEqe1escA5HSZKf8AxLVnlJd53MHrfYVsq6ejnveksW7Yg4PJzb4T1tfiNBabAY75Xng1Bfa+XOXdMQ==",
+        "dependencies": {
+          "System.Numerics.Tensors": "9.0.0"
+        }
+      },
+      "NAudio.Midi": {
+        "type": "Transitive",
+        "resolved": "3.4.0",
+        "contentHash": "H6WXg2BmVqT8VRz/2P+ZS1OpNm8b645s2oB7+P9m+0XSkl8UJkzvP0kRVyNMdtcpRmdSyLpsDFffqaKgCXxMvA==",
+        "dependencies": {
+          "NAudio.Core": "3.4.0"
+        }
+      },
+      "NLayer": {
+        "type": "Transitive",
+        "resolved": "3.1.1",
+        "contentHash": "vIBk3gr/iU/oXBro62eEXeKkQXvlpW7msKf+NSrx1WSHfAZAGoh9t+aJOzIdzxcuYwv+T5n2JuB3u/J4haqmzQ=="
+      },
+      "System.Numerics.Tensors": {
+        "type": "Transitive",
+        "resolved": "9.0.0",
+        "contentHash": "hyJB4UlpAi19Xr9AXzu2NuagKC4lPfHObNMEAA0HmqFz2rX7wKgzeYzO/jM/eBHDhnUGFFEjk5cOoJaxqg5J4A=="
+      },
+      "siren.core": {
+        "type": "Project"
+      }
+    }
+  }
+}

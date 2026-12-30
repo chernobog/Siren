@@ -1,0 +1,927 @@
+using System.Numerics;
+using Siren.Core.Audio;
+using Siren.Core.Config;
+using Siren.Core.Models;
+using Siren.Core.Security;
+using Siren.Core.Tracking;
+using Siren.Core.Tts;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility.Raii;
+using Dalamud.Interface.Windowing;
+
+namespace Siren.Windows;
+
+public sealed class ConfigWindow : Window, IDisposable
+{
+    private static readonly string[] ProviderLabels =
+    [
+        "OpenAI-Compatible (OpenAI / Kokoro / Piper)",
+        "VOICEVOX / AivisSpeech / COEIROINK",
+        "Google Cloud Text-to-Speech",
+        "Amazon Polly (AWS SigV4)",
+        "Azure AI Speech",
+        "ElevenLabs",
+    ];
+
+    private static readonly string[] MatchKindLabels = ["Action ID", "Exact Name", "Regex"];
+    private static readonly string[] OpenAiFormats = ["wav", "mp3"];
+    private static readonly string[] GoogleEncodings = ["LINEAR16", "MP3"];
+    private static readonly string[] PollyFormats = ["pcm", "mp3"];
+    private static readonly string[] PollyEngines = ["neural", "standard", "generative", "long-form"];
+    private static readonly string[] ElevenFormats = ["mp3_44100_128", "mp3_44100_192", "pcm_24000", "pcm_22050", "pcm_16000"];
+
+    private readonly Configuration configuration;
+    private readonly CastTracker tracker;
+    private readonly TtsOrchestrator orchestrator;
+    private readonly IAudioPlayer audioPlayer;
+    private readonly VoicevoxTtsProvider voicevoxProvider;
+    private readonly Action<string> speakCallback;
+    private readonly Func<string?> getLastStatus;
+    private readonly Action<string> setStatus;
+
+    private IReadOnlyList<AudioOutputDeviceInfo> cachedDevices;
+    private long cachedDiskSizeBytes;
+    private string testText = "Tank buster incoming";
+    private string importPath = string.Empty;
+    private string importMessage = string.Empty;
+    private string speakerFetchMessage = string.Empty;
+    private volatile bool isFetchingSpeakers;
+    private IReadOnlyList<VoicevoxSpeakerInfo> voicevoxSpeakers = [];
+    private int newRuleMatchKind = (int)DictionaryMatchKind.ExactName;
+    private string newRulePattern = string.Empty;
+    private string newRuleReplacement = string.Empty;
+    private bool newRuleMute;
+    private string newRuleError = string.Empty;
+
+    public ConfigWindow(
+        Configuration configuration,
+        CastTracker tracker,
+        TtsOrchestrator orchestrator,
+        IAudioPlayer audioPlayer,
+        VoicevoxTtsProvider voicevoxProvider,
+        Action<string> speakCallback,
+        Func<string?> getLastStatus,
+        Action<string> setStatus)
+        : base("Siren Settings###SirenConfig")
+    {
+        this.configuration = configuration;
+        this.tracker = tracker;
+        this.orchestrator = orchestrator;
+        this.audioPlayer = audioPlayer;
+        this.voicevoxProvider = voicevoxProvider;
+        this.speakCallback = speakCallback;
+        this.getLastStatus = getLastStatus;
+        this.setStatus = setStatus;
+
+        SizeConstraints = new WindowSizeConstraints
+        {
+            MinimumSize = new Vector2(640, 520),
+            MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
+        };
+        Size = new Vector2(760, 600);
+        SizeCondition = ImGuiCond.FirstUseEver;
+
+        cachedDevices = audioPlayer.GetOutputDevices();
+        cachedDiskSizeBytes = orchestrator.GetCacheSizeBytes();
+    }
+
+    public void Dispose()
+    {
+    }
+
+    public override void Draw()
+    {
+        var s = configuration.Settings;
+
+        var enabled = s.Enabled;
+        if (ImGui.Checkbox("Enable Siren", ref enabled))
+        {
+            s.Enabled = enabled;
+            configuration.Save();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Stop All Audio"))
+        {
+            orchestrator.StopAll();
+        }
+
+        var status = getLastStatus();
+        if (!string.IsNullOrEmpty(status))
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled($"| {TextSanitizer.SanitizeText(status)}");
+        }
+
+        ImGui.Separator();
+
+        using var tabBar = ImRaii.TabBar("SirenTabs");
+        if (!tabBar.Success)
+        {
+            return;
+        }
+
+        using (var trackingTab = ImRaii.TabItem("Tracking"))
+        {
+            if (trackingTab.Success)
+            {
+                DrawTrackingTab(s);
+            }
+        }
+
+        using (var dictTab = ImRaii.TabItem("Callouts & Dictionary"))
+        {
+            if (dictTab.Success)
+            {
+                DrawDictionaryTab(s);
+            }
+        }
+
+        using (var ttsTab = ImRaii.TabItem("TTS Engine"))
+        {
+            if (ttsTab.Success)
+            {
+                DrawTtsTab(s);
+            }
+        }
+
+        using (var overlayTab = ImRaii.TabItem("Overlay"))
+        {
+            if (overlayTab.Success)
+            {
+                DrawOverlayTab(s);
+            }
+        }
+    }
+
+    private void DrawTrackingTab(SirenSettings s)
+    {
+        var changed = false;
+
+        var combatOnly = s.CombatOnly;
+        if (ImGui.Checkbox("Announce only while in combat", ref combatOnly))
+        {
+            s.CombatOnly = combatOnly;
+            changed = true;
+        }
+
+        ImGui.TextUnformatted("Watch Sources:");
+        var wt = s.WatchTarget;
+        if (ImGui.Checkbox("Target", ref wt))
+        {
+            s.WatchTarget = wt;
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        var wft = s.WatchFocusTarget;
+        if (ImGui.Checkbox("Focus Target", ref wft))
+        {
+            s.WatchFocusTarget = wft;
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        var wtot = s.WatchTargetOfTarget;
+        if (ImGui.Checkbox("Target of Target", ref wtot))
+        {
+            s.WatchTargetOfTarget = wtot;
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        var wb = s.WatchBosses;
+        if (ImGui.Checkbox("Auto-detected Bosses", ref wb))
+        {
+            s.WatchBosses = wb;
+            changed = true;
+        }
+
+        if (s.WatchBosses)
+        {
+            var mult = s.BossHpMultiplier;
+            if (ImGui.SliderFloat("Boss HP multiplier (x player HP)", ref mult, 1.0f, 50.0f, "%.1fx"))
+            {
+                s.BossHpMultiplier = mult;
+                changed = true;
+            }
+
+            var minHp = (int)Math.Min(int.MaxValue, s.BossMinAbsoluteHp);
+            if (ImGui.InputInt("Boss minimum absolute HP", ref minHp, 10_000, 50_000))
+            {
+                s.BossMinAbsoluteHp = (uint)Math.Max(0, minHp);
+                changed = true;
+            }
+        }
+
+        var minCast = s.MinCastTimeSeconds;
+        if (ImGui.SliderFloat("Minimum cast time (seconds)", ref minCast, 0.0f, 10.0f, "%.1fs"))
+        {
+            s.MinCastTimeSeconds = minCast;
+            changed = true;
+        }
+
+        var debounce = s.DebounceMilliseconds;
+        if (ImGui.SliderInt("Debounce window (ms)", ref debounce, 0, 2000))
+        {
+            s.DebounceMilliseconds = debounce;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            configuration.Save();
+        }
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("Recent Casts");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Clear##RecentCasts"))
+        {
+            tracker.ClearRecentCasts();
+        }
+
+        using var table = ImRaii.Table("RecentCastsTable", 5, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp, new Vector2(0, 240));
+        if (!table.Success)
+        {
+            return;
+        }
+
+        ImGui.TableSetupColumn("Action (ID)", ImGuiTableColumnFlags.WidthStretch, 2.0f);
+        ImGui.TableSetupColumn("Caster", ImGuiTableColumnFlags.WidthStretch, 1.5f);
+        ImGui.TableSetupColumn("Sources", ImGuiTableColumnFlags.WidthStretch, 1.2f);
+        ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthStretch, 1.3f);
+        ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, 175f);
+        ImGui.TableHeadersRow();
+
+        var rowIdx = 0;
+        foreach (var ev in tracker.RecentCasts)
+        {
+            ImGui.TableNextRow();
+            ImGui.TableSetColumnIndex(0);
+            ImGui.TextUnformatted($"{TextSanitizer.SanitizeText(ev.Snapshot.ActionName)} ({ev.Snapshot.ActionId})");
+
+            ImGui.TableSetColumnIndex(1);
+            ImGui.TextUnformatted(TextSanitizer.SanitizeText(ev.Snapshot.CasterName));
+
+            ImGui.TableSetColumnIndex(2);
+            ImGui.TextUnformatted(ev.Snapshot.Sources.ToString());
+
+            ImGui.TableSetColumnIndex(3);
+            ImGui.TextUnformatted(ev.WasMuted
+                ? $"Muted: {TextSanitizer.SanitizeText(ev.MuteReason)}"
+                : TextSanitizer.SanitizeText(ev.FormattedText));
+
+            ImGui.TableSetColumnIndex(4);
+            using (ImRaii.PushId(rowIdx++))
+            {
+                if (ImGui.SmallButton("Mute"))
+                {
+                    AddOrUpdateActionIdMute(s, ev.Snapshot.ActionId);
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Override"))
+                {
+                    newRuleMatchKind = (int)DictionaryMatchKind.ActionId;
+                    newRulePattern = ev.Snapshot.ActionId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    newRuleReplacement = ev.Snapshot.ActionName;
+                    newRuleMute = false;
+                    setStatus($"Pre-filled override for Action #{ev.Snapshot.ActionId} in Callouts & Dictionary.");
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Speak"))
+                {
+                    var text = string.IsNullOrWhiteSpace(ev.FormattedText) ? ev.Snapshot.ActionName : ev.FormattedText;
+                    speakCallback(text);
+                }
+            }
+        }
+    }
+
+    private void DrawDictionaryTab(SirenSettings s)
+    {
+        var changed = false;
+
+        var template = s.CalloutTemplate;
+        if (ImGui.InputText("Callout template", ref template, 256))
+        {
+            s.CalloutTemplate = template;
+            changed = true;
+        }
+        ImGui.TextDisabled("Tokens: {interrupt}  {type}  {action}  {caster}  {target}");
+
+        var incInterrupt = s.IncludeInterruptPrefix;
+        if (ImGui.Checkbox("Include interrupt prefix", ref incInterrupt))
+        {
+            s.IncludeInterruptPrefix = incInterrupt;
+            changed = true;
+        }
+
+        if (s.IncludeInterruptPrefix)
+        {
+            var intPrefix = s.InterruptPrefix;
+            if (ImGui.InputText("Interrupt prefix", ref intPrefix, 64))
+            {
+                s.InterruptPrefix = intPrefix;
+                changed = true;
+            }
+        }
+
+        var incType = s.IncludeDamageTypePrefix;
+        if (ImGui.Checkbox("Include damage type prefix", ref incType))
+        {
+            s.IncludeDamageTypePrefix = incType;
+            changed = true;
+        }
+
+        if (s.IncludeDamageTypePrefix)
+        {
+            var phys = s.PhysicalPrefix;
+            if (ImGui.InputText("Physical prefix", ref phys, 64))
+            {
+                s.PhysicalPrefix = phys;
+                changed = true;
+            }
+
+            var mag = s.MagicPrefix;
+            if (ImGui.InputText("Magic prefix", ref mag, 64))
+            {
+                s.MagicPrefix = mag;
+                changed = true;
+            }
+
+            var una = s.UnaspectedPrefix;
+            if (ImGui.InputText("Unaspected prefix", ref una, 64))
+            {
+                s.UnaspectedPrefix = una;
+                changed = true;
+            }
+        }
+
+        var announceUnknown = s.AnnounceUnknownActions;
+        if (ImGui.Checkbox("Announce actions containing 'Unknown' or empty names", ref announceUnknown))
+        {
+            s.AnnounceUnknownActions = announceUnknown;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            configuration.Save();
+        }
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("Import ACT.UltraScouter TTSDictionary.*.txt:");
+        ImGui.InputText("File path##ImportDict", ref importPath, 512);
+        ImGui.SameLine();
+        if (ImGui.Button("Import##ImportDict"))
+        {
+            try
+            {
+                var imported = UltraScouterDictionaryImporter.ImportFromFile(importPath);
+                s.DictionaryRules.AddRange(imported);
+                configuration.Save();
+                importMessage = $"Imported {imported.Count} rules.";
+            }
+            catch (Exception ex)
+            {
+                importMessage = $"Import failed: {TextSanitizer.SanitizeText(ex.Message)}";
+            }
+        }
+
+        if (!string.IsNullOrEmpty(importMessage))
+        {
+            ImGui.TextDisabled(importMessage);
+        }
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("Add Dictionary / Mute Rule");
+        ImGui.SetNextItemWidth(130);
+        ImGui.Combo("Match##NewRule", ref newRuleMatchKind, MatchKindLabels, MatchKindLabels.Length);
+        ImGui.InputText("Pattern (ID / name / regex)##NewRule", ref newRulePattern, 256);
+        ImGui.InputText("Replacement (empty = mute)##NewRule", ref newRuleReplacement, 256);
+        ImGui.Checkbox("Mute##NewRule", ref newRuleMute);
+        ImGui.SameLine();
+        if (ImGui.Button("Add Rule"))
+        {
+            var matchKind = (DictionaryMatchKind)newRuleMatchKind;
+            if (string.IsNullOrWhiteSpace(newRulePattern))
+            {
+                newRuleError = "Pattern cannot be empty.";
+            }
+            else if (matchKind == DictionaryMatchKind.Regex && !CalloutFormatter.TryValidateRegex(newRulePattern, out var regexErr))
+            {
+                newRuleError = regexErr ?? "Invalid regex.";
+            }
+            else
+            {
+                s.DictionaryRules.Add(new DictionaryRule
+                {
+                    Enabled = true,
+                    MatchKind = matchKind,
+                    Pattern = newRulePattern.Trim(),
+                    Replacement = newRuleReplacement.Trim(),
+                    Mute = newRuleMute || string.IsNullOrWhiteSpace(newRuleReplacement),
+                });
+                newRulePattern = string.Empty;
+                newRuleReplacement = string.Empty;
+                newRuleMute = false;
+                newRuleError = string.Empty;
+                configuration.Save();
+            }
+        }
+
+        if (!string.IsNullOrEmpty(newRuleError))
+        {
+            ImGui.TextColored(new Vector4(1f, 0.35f, 0.35f, 1f), newRuleError);
+        }
+
+        ImGui.TextDisabled("Priority: Action ID -> Exact Name -> Regex");
+
+        using var table = ImRaii.Table("DictionaryRulesTable", 5, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp, new Vector2(0, 200));
+        if (!table.Success)
+        {
+            return;
+        }
+
+        ImGui.TableSetupColumn("On", ImGuiTableColumnFlags.WidthFixed, 34f);
+        ImGui.TableSetupColumn("Type", ImGuiTableColumnFlags.WidthFixed, 90f);
+        ImGui.TableSetupColumn("Pattern", ImGuiTableColumnFlags.WidthStretch, 1.5f);
+        ImGui.TableSetupColumn("Replacement / Mute", ImGuiTableColumnFlags.WidthStretch, 1.5f);
+        ImGui.TableSetupColumn("Order / Del", ImGuiTableColumnFlags.WidthFixed, 105f);
+        ImGui.TableHeadersRow();
+
+        var removeIdx = -1;
+        var swapA = -1;
+        var swapB = -1;
+
+        for (var i = 0; i < s.DictionaryRules.Count; i++)
+        {
+            var rule = s.DictionaryRules[i];
+            using var id = ImRaii.PushId(i);
+            ImGui.TableNextRow();
+
+            ImGui.TableSetColumnIndex(0);
+            var ruleEnabled = rule.Enabled;
+            if (ImGui.Checkbox("##On", ref ruleEnabled))
+            {
+                rule.Enabled = ruleEnabled;
+                configuration.Save();
+            }
+
+            ImGui.TableSetColumnIndex(1);
+            ImGui.TextUnformatted(MatchKindLabels[(int)rule.MatchKind]);
+
+            ImGui.TableSetColumnIndex(2);
+            ImGui.TextUnformatted(TextSanitizer.SanitizeText(rule.Pattern));
+
+            ImGui.TableSetColumnIndex(3);
+            ImGui.TextUnformatted(rule.Mute || string.IsNullOrWhiteSpace(rule.Replacement)
+                ? "[MUTED]"
+                : TextSanitizer.SanitizeText(rule.Replacement));
+
+            ImGui.TableSetColumnIndex(4);
+            if (ImGui.SmallButton("^") && i > 0)
+            {
+                swapA = i;
+                swapB = i - 1;
+            }
+
+            ImGui.SameLine();
+            if (ImGui.SmallButton("v") && i + 1 < s.DictionaryRules.Count)
+            {
+                swapA = i;
+                swapB = i + 1;
+            }
+
+            ImGui.SameLine();
+            if (ImGui.SmallButton("X"))
+            {
+                removeIdx = i;
+            }
+        }
+
+        if (swapA >= 0 && swapB >= 0)
+        {
+            (s.DictionaryRules[swapA], s.DictionaryRules[swapB]) = (s.DictionaryRules[swapB], s.DictionaryRules[swapA]);
+            configuration.Save();
+        }
+        else if (removeIdx >= 0)
+        {
+            s.DictionaryRules.RemoveAt(removeIdx);
+            configuration.Save();
+        }
+    }
+
+    private void DrawTtsTab(SirenSettings s)
+    {
+        var providerIdx = (int)s.ActiveProvider;
+        if (ImGui.Combo("TTS Provider", ref providerIdx, ProviderLabels, ProviderLabels.Length))
+        {
+            s.ActiveProvider = (TtsProviderType)providerIdx;
+            configuration.Save();
+        }
+
+        ImGui.Separator();
+
+        var changed = s.ActiveProvider switch
+        {
+            TtsProviderType.OpenAiCompatible => DrawOpenAiConfig(s.OpenAi),
+            TtsProviderType.Voicevox => DrawVoicevoxConfig(s.Voicevox),
+            TtsProviderType.GoogleCloud => DrawGoogleCloudConfig(s.GoogleCloud),
+            TtsProviderType.AmazonPolly => DrawAmazonPollyConfig(s.AmazonPolly),
+            TtsProviderType.AzureSpeech => DrawAzureSpeechConfig(s.AzureSpeech),
+            TtsProviderType.ElevenLabs => DrawElevenLabsConfig(s.ElevenLabs),
+            _ => false,
+        };
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("Audio Playback & Cache");
+
+        var currentDeviceIdx = 0;
+        var deviceNames = new string[cachedDevices.Count];
+        for (var i = 0; i < cachedDevices.Count; i++)
+        {
+            deviceNames[i] = cachedDevices[i].Name;
+            if (cachedDevices[i].DeviceNumber == s.OutputDeviceNumber)
+            {
+                currentDeviceIdx = i;
+            }
+        }
+
+        ImGui.SetNextItemWidth(360);
+        if (ImGui.Combo("Output device", ref currentDeviceIdx, deviceNames, deviceNames.Length))
+        {
+            s.OutputDeviceNumber = cachedDevices[currentDeviceIdx].DeviceNumber;
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Refresh##Devices"))
+        {
+            cachedDevices = audioPlayer.GetOutputDevices();
+        }
+
+        var volume = s.Volume;
+        if (ImGui.SliderFloat("Volume", ref volume, 0.0f, 1.5f, "%.2f"))
+        {
+            s.Volume = volume;
+            changed = true;
+        }
+
+        var queue = s.QueueSpeech;
+        if (ImGui.Checkbox("Queue speech sequentially (instead of overlapping)", ref queue))
+        {
+            s.QueueSpeech = queue;
+            changed = true;
+        }
+
+        var diskCache = s.EnableDiskCache;
+        if (ImGui.Checkbox("Enable disk audio cache (SHA-256 keyed)", ref diskCache))
+        {
+            s.EnableDiskCache = diskCache;
+            changed = true;
+        }
+
+        if (s.EnableDiskCache)
+        {
+            var maxMb = s.MaxDiskCacheMegabytes;
+            if (ImGui.SliderInt("Max disk cache (MB)", ref maxMb, 10, 1024))
+            {
+                s.MaxDiskCacheMegabytes = maxMb;
+                changed = true;
+            }
+
+            ImGui.TextDisabled($"Current cache size: {cachedDiskSizeBytes / (1024.0 * 1024.0):0.00} MB");
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Refresh##Cache"))
+            {
+                cachedDiskSizeBytes = orchestrator.GetCacheSizeBytes();
+            }
+
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Clear Cache"))
+            {
+                orchestrator.ClearCache();
+                cachedDiskSizeBytes = orchestrator.GetCacheSizeBytes();
+            }
+        }
+
+        if (changed)
+        {
+            configuration.Save();
+        }
+
+        ImGui.Separator();
+        ImGui.InputText("Test phrase", ref testText, 256);
+        ImGui.SameLine();
+        if (ImGui.Button("Test Speak"))
+        {
+            if (!string.IsNullOrWhiteSpace(testText))
+            {
+                speakCallback(testText);
+            }
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Stop All##TtsTab"))
+        {
+            orchestrator.StopAll();
+        }
+    }
+
+    private static bool DrawOpenAiConfig(OpenAiTtsConfig cfg)
+    {
+        var changed = false;
+
+        ImGui.TextDisabled("Presets:");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Kokoro-FastAPI"))
+        {
+            cfg.BaseUrl = "http://127.0.0.1:8880/v1";
+            cfg.Model = "kokoro";
+            cfg.Voice = "af_heart";
+            cfg.ResponseFormat = "wav";
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Speaches / Piper"))
+        {
+            cfg.BaseUrl = "http://127.0.0.1:8000/v1";
+            cfg.Model = "speaches-ai/Kokoro-82M-v1.0-ONNX";
+            cfg.Voice = "af_heart";
+            cfg.ResponseFormat = "wav";
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("OpenAI"))
+        {
+            cfg.BaseUrl = "https://api.openai.com/v1";
+            cfg.Model = "gpt-4o-mini-tts";
+            cfg.Voice = "alloy";
+            cfg.ResponseFormat = "wav";
+            changed = true;
+        }
+
+        var url = cfg.BaseUrl;
+        if (ImGui.InputText("Base URL", ref url, 256)) { cfg.BaseUrl = url; changed = true; }
+        var key = cfg.ApiKey;
+        if (ImGui.InputText("API Key (optional for local)", ref key, 256, ImGuiInputTextFlags.Password)) { cfg.ApiKey = key; changed = true; }
+        var model = cfg.Model;
+        if (ImGui.InputText("Model", ref model, 128)) { cfg.Model = model; changed = true; }
+        var voice = cfg.Voice;
+        if (ImGui.InputText("Voice", ref voice, 128)) { cfg.Voice = voice; changed = true; }
+        var speed = cfg.Speed;
+        if (ImGui.SliderFloat("Speed", ref speed, 0.25f, 4.0f, "%.2f")) { cfg.Speed = speed; changed = true; }
+        var fmtIdx = string.Equals(cfg.ResponseFormat, "mp3", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        if (ImGui.Combo("Format", ref fmtIdx, OpenAiFormats, OpenAiFormats.Length)) { cfg.ResponseFormat = OpenAiFormats[fmtIdx]; changed = true; }
+        var localHttp = cfg.AllowInsecureLocalHttp;
+        if (ImGui.Checkbox("Allow HTTP for localhost / loopback", ref localHttp)) { cfg.AllowInsecureLocalHttp = localHttp; changed = true; }
+        var lanHttp = cfg.AllowInsecureLanHttp;
+        if (ImGui.Checkbox("Allow HTTP for non-loopback LAN hosts (insecure)", ref lanHttp)) { cfg.AllowInsecureLanHttp = lanHttp; changed = true; }
+        return changed;
+    }
+
+    private bool DrawVoicevoxConfig(VoicevoxTtsConfig cfg)
+    {
+        var changed = false;
+
+        ImGui.TextDisabled("Presets:");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("VOICEVOX (50021)")) { cfg.BaseUrl = "http://127.0.0.1:50021"; changed = true; }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("AivisSpeech (10101)")) { cfg.BaseUrl = "http://127.0.0.1:10101"; changed = true; }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("COEIROINK (50032)")) { cfg.BaseUrl = "http://127.0.0.1:50032"; changed = true; }
+
+        var url = cfg.BaseUrl;
+        if (ImGui.InputText("Base URL", ref url, 256)) { cfg.BaseUrl = url; changed = true; }
+        var speakerId = cfg.SpeakerId;
+        if (ImGui.InputInt("Speaker ID", ref speakerId)) { cfg.SpeakerId = Math.Max(0, speakerId); changed = true; }
+
+        ImGui.SameLine();
+        using (ImRaii.Disabled(isFetchingSpeakers))
+        {
+            if (ImGui.Button(isFetchingSpeakers ? "Fetching..." : "Fetch Speakers"))
+            {
+                FetchVoicevoxSpeakersAsync(cfg);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(speakerFetchMessage))
+        {
+            ImGui.TextDisabled(speakerFetchMessage);
+        }
+
+        if (voicevoxSpeakers.Count > 0)
+        {
+            var options = voicevoxSpeakers
+                .SelectMany(sp => sp.Styles.Select(st => (Id: st.Id, Label: $"{sp.Name} - {st.Name} ({st.Id})")))
+                .ToArray();
+
+            var labels = options.Select(o => o.Label).ToArray();
+            var idx = Array.FindIndex(options, o => o.Id == cfg.SpeakerId);
+            if (idx < 0)
+            {
+                idx = 0;
+            }
+
+            if (ImGui.Combo("Speaker List", ref idx, labels, labels.Length))
+            {
+                cfg.SpeakerId = options[idx].Id;
+                changed = true;
+            }
+        }
+
+        var speed = cfg.SpeedScale;
+        if (ImGui.SliderFloat("Speed scale", ref speed, 0.5f, 2.0f, "%.2f")) { cfg.SpeedScale = speed; changed = true; }
+        var pitch = cfg.PitchScale;
+        if (ImGui.SliderFloat("Pitch scale", ref pitch, -0.15f, 0.15f, "%.3f")) { cfg.PitchScale = pitch; changed = true; }
+        var intonation = cfg.IntonationScale;
+        if (ImGui.SliderFloat("Intonation scale", ref intonation, 0.0f, 2.0f, "%.2f")) { cfg.IntonationScale = intonation; changed = true; }
+        var vol = cfg.VolumeScale;
+        if (ImGui.SliderFloat("Volume scale", ref vol, 0.0f, 2.0f, "%.2f")) { cfg.VolumeScale = vol; changed = true; }
+        var localHttp = cfg.AllowInsecureLocalHttp;
+        if (ImGui.Checkbox("Allow HTTP for localhost / loopback##VV", ref localHttp)) { cfg.AllowInsecureLocalHttp = localHttp; changed = true; }
+        var lanHttp = cfg.AllowInsecureLanHttp;
+        if (ImGui.Checkbox("Allow HTTP for non-loopback LAN hosts (insecure)##VV", ref lanHttp)) { cfg.AllowInsecureLanHttp = lanHttp; changed = true; }
+        return changed;
+    }
+
+    private void FetchVoicevoxSpeakersAsync(VoicevoxTtsConfig cfg)
+    {
+        isFetchingSpeakers = true;
+        speakerFetchMessage = "Loading speakers...";
+        var snapshot = new VoicevoxTtsConfig
+        {
+            BaseUrl = cfg.BaseUrl,
+            AllowInsecureLocalHttp = cfg.AllowInsecureLocalHttp,
+            AllowInsecureLanHttp = cfg.AllowInsecureLanHttp,
+        };
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var list = await voicevoxProvider.FetchSpeakersAsync(snapshot, cts.Token).ConfigureAwait(false);
+                voicevoxSpeakers = list;
+                speakerFetchMessage = $"Loaded {list.Count} speakers.";
+            }
+            catch (Exception ex)
+            {
+                speakerFetchMessage = $"Failed: {TextSanitizer.SanitizeText(ex.Message)}";
+            }
+            finally
+            {
+                isFetchingSpeakers = false;
+            }
+        });
+    }
+
+    private static bool DrawGoogleCloudConfig(GoogleCloudTtsConfig cfg)
+    {
+        var changed = false;
+        var apiKey = cfg.ApiKey;
+        if (ImGui.InputText("API Key (X-Goog-Api-Key)", ref apiKey, 256, ImGuiInputTextFlags.Password)) { cfg.ApiKey = apiKey; changed = true; }
+        var bearer = cfg.BearerToken;
+        if (ImGui.InputText("OAuth Bearer Token (optional)", ref bearer, 512, ImGuiInputTextFlags.Password)) { cfg.BearerToken = bearer; changed = true; }
+        var lang = cfg.LanguageCode;
+        if (ImGui.InputText("Language Code", ref lang, 32)) { cfg.LanguageCode = lang; changed = true; }
+        var voice = cfg.VoiceName;
+        if (ImGui.InputText("Voice Name", ref voice, 128)) { cfg.VoiceName = voice; changed = true; }
+        var encIdx = string.Equals(cfg.AudioEncoding, "MP3", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        if (ImGui.Combo("Audio Encoding", ref encIdx, GoogleEncodings, GoogleEncodings.Length)) { cfg.AudioEncoding = GoogleEncodings[encIdx]; changed = true; }
+        var rate = cfg.SpeakingRate;
+        if (ImGui.SliderFloat("Speaking Rate", ref rate, 0.25f, 4.0f, "%.2f")) { cfg.SpeakingRate = rate; changed = true; }
+        var pitch = cfg.Pitch;
+        if (ImGui.SliderFloat("Pitch (semitones)", ref pitch, -20.0f, 20.0f, "%.1f")) { cfg.Pitch = pitch; changed = true; }
+        return changed;
+    }
+
+    private static bool DrawAmazonPollyConfig(AmazonPollyTtsConfig cfg)
+    {
+        var changed = false;
+        var region = cfg.Region;
+        if (ImGui.InputText("AWS Region", ref region, 64)) { cfg.Region = region; changed = true; }
+        var ak = cfg.AccessKeyId;
+        if (ImGui.InputText("Access Key ID", ref ak, 128, ImGuiInputTextFlags.Password)) { cfg.AccessKeyId = ak; changed = true; }
+        var sk = cfg.SecretAccessKey;
+        if (ImGui.InputText("Secret Access Key", ref sk, 256, ImGuiInputTextFlags.Password)) { cfg.SecretAccessKey = sk; changed = true; }
+        var st = cfg.SessionToken;
+        if (ImGui.InputText("Session Token (optional)", ref st, 1024, ImGuiInputTextFlags.Password)) { cfg.SessionToken = st; changed = true; }
+        var voice = cfg.VoiceId;
+        if (ImGui.InputText("Voice ID", ref voice, 64)) { cfg.VoiceId = voice; changed = true; }
+        var engineIdx = Math.Max(0, Array.FindIndex(PollyEngines, e => string.Equals(e, cfg.Engine, StringComparison.OrdinalIgnoreCase)));
+        if (ImGui.Combo("Engine", ref engineIdx, PollyEngines, PollyEngines.Length)) { cfg.Engine = PollyEngines[engineIdx]; changed = true; }
+        var lang = cfg.LanguageCode;
+        if (ImGui.InputText("Language Code (optional)", ref lang, 32)) { cfg.LanguageCode = lang; changed = true; }
+        var fmtIdx = string.Equals(cfg.OutputFormat, "mp3", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        if (ImGui.Combo("Output Format", ref fmtIdx, PollyFormats, PollyFormats.Length)) { cfg.OutputFormat = PollyFormats[fmtIdx]; changed = true; }
+        var sr = cfg.SampleRate;
+        if (ImGui.InputInt("Sample Rate (PCM: 8000/16000)", ref sr)) { cfg.SampleRate = sr; changed = true; }
+        return changed;
+    }
+
+    private static bool DrawAzureSpeechConfig(AzureSpeechTtsConfig cfg)
+    {
+        var changed = false;
+        var region = cfg.Region;
+        if (ImGui.InputText("Azure Region", ref region, 64)) { cfg.Region = region; changed = true; }
+        var key = cfg.SubscriptionKey;
+        if (ImGui.InputText("Subscription Key", ref key, 256, ImGuiInputTextFlags.Password)) { cfg.SubscriptionKey = key; changed = true; }
+        var lang = cfg.Language;
+        if (ImGui.InputText("Language", ref lang, 32)) { cfg.Language = lang; changed = true; }
+        var voice = cfg.VoiceName;
+        if (ImGui.InputText("Voice Name", ref voice, 128)) { cfg.VoiceName = voice; changed = true; }
+        var outFmt = cfg.OutputFormat;
+        if (ImGui.InputText("Output Format", ref outFmt, 64)) { cfg.OutputFormat = outFmt; changed = true; }
+        var rate = cfg.ProsodyRate;
+        if (ImGui.InputText("Prosody Rate (e.g. +10%)", ref rate, 32)) { cfg.ProsodyRate = rate; changed = true; }
+        var pitch = cfg.ProsodyPitch;
+        if (ImGui.InputText("Prosody Pitch (e.g. 0%)", ref pitch, 32)) { cfg.ProsodyPitch = pitch; changed = true; }
+        return changed;
+    }
+
+    private static bool DrawElevenLabsConfig(ElevenLabsTtsConfig cfg)
+    {
+        var changed = false;
+        var key = cfg.ApiKey;
+        if (ImGui.InputText("API Key (xi-api-key)", ref key, 256, ImGuiInputTextFlags.Password)) { cfg.ApiKey = key; changed = true; }
+        var voiceId = cfg.VoiceId;
+        if (ImGui.InputText("Voice ID", ref voiceId, 128)) { cfg.VoiceId = voiceId; changed = true; }
+        var modelId = cfg.ModelId;
+        if (ImGui.InputText("Model ID", ref modelId, 128)) { cfg.ModelId = modelId; changed = true; }
+        var fmtIdx = Math.Max(0, Array.FindIndex(ElevenFormats, f => string.Equals(f, cfg.OutputFormat, StringComparison.OrdinalIgnoreCase)));
+        if (ImGui.Combo("Output Format", ref fmtIdx, ElevenFormats, ElevenFormats.Length)) { cfg.OutputFormat = ElevenFormats[fmtIdx]; changed = true; }
+        var stability = cfg.Stability;
+        if (ImGui.SliderFloat("Stability", ref stability, 0.0f, 1.0f, "%.2f")) { cfg.Stability = stability; changed = true; }
+        var sim = cfg.SimilarityBoost;
+        if (ImGui.SliderFloat("Similarity Boost", ref sim, 0.0f, 1.0f, "%.2f")) { cfg.SimilarityBoost = sim; changed = true; }
+        var speed = cfg.Speed;
+        if (ImGui.SliderFloat("Speed", ref speed, 0.7f, 1.2f, "%.2f")) { cfg.Speed = speed; changed = true; }
+        return changed;
+    }
+
+    private void DrawOverlayTab(SirenSettings s)
+    {
+        var changed = false;
+        ImGui.TextDisabled("Optional lightweight ImGui cast bar. Off by default (e.g., if using IINACT overlays).");
+
+        var enabled = s.OverlayEnabled;
+        if (ImGui.Checkbox("Enable cast-bar overlay", ref enabled)) { s.OverlayEnabled = enabled; changed = true; }
+        var locked = s.OverlayLocked;
+        if (ImGui.Checkbox("Lock overlay position (click-through)", ref locked)) { s.OverlayLocked = locked; changed = true; }
+        var preview = s.OverlayPreviewDummy;
+        if (ImGui.Checkbox("Show preview bars", ref preview)) { s.OverlayPreviewDummy = preview; changed = true; }
+        var showIcon = s.OverlayShowIcon;
+        if (ImGui.Checkbox("Show action icon", ref showIcon)) { s.OverlayShowIcon = showIcon; changed = true; }
+        var showType = s.OverlayShowDamageType;
+        if (ImGui.Checkbox("Show damage type & interrupt tag", ref showType)) { s.OverlayShowDamageType = showType; changed = true; }
+        var showRemain = s.OverlayShowRemainingTime;
+        if (ImGui.Checkbox("Show remaining time", ref showRemain)) { s.OverlayShowRemainingTime = showRemain; changed = true; }
+        var scale = s.OverlayScale;
+        if (ImGui.SliderFloat("Scale", ref scale, 0.6f, 2.0f, "%.2fx")) { s.OverlayScale = scale; changed = true; }
+        var opacity = s.OverlayOpacity;
+        if (ImGui.SliderFloat("Background opacity", ref opacity, 0.1f, 1.0f, "%.2f")) { s.OverlayOpacity = opacity; changed = true; }
+        var maxBars = s.OverlayMaxBars;
+        if (ImGui.SliderInt("Max simultaneous bars", ref maxBars, 1, 12)) { s.OverlayMaxBars = maxBars; changed = true; }
+
+        if (changed)
+        {
+            configuration.Save();
+        }
+    }
+
+    private void AddOrUpdateActionIdMute(SirenSettings s, uint actionId)
+    {
+        var pattern = actionId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var existing = s.DictionaryRules.FirstOrDefault(r =>
+            r.MatchKind == DictionaryMatchKind.ActionId && string.Equals(r.Pattern.Trim(), pattern, StringComparison.Ordinal));
+
+        if (existing is not null)
+        {
+            existing.Enabled = true;
+            existing.Mute = true;
+            existing.Replacement = string.Empty;
+        }
+        else
+        {
+            s.DictionaryRules.Add(new DictionaryRule
+            {
+                Enabled = true,
+                MatchKind = DictionaryMatchKind.ActionId,
+                Pattern = pattern,
+                Replacement = string.Empty,
+                Mute = true,
+            });
+        }
+
+        configuration.Save();
+        setStatus($"Muted Action #{actionId}.");
+    }
+}

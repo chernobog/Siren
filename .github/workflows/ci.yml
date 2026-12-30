@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    env:
+      DALAMUD_HOME: /tmp/dalamud-api15
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download Dalamud API 15
+        run: |
+          mkdir -p "$DALAMUD_HOME"
+          curl -fsSL https://goatcorp.github.io/dalamud-distrib/latest.zip -o /tmp/dalamud.zip
+          unzip -qo /tmp/dalamud.zip -d "$DALAMUD_HOME"
+          rm -f /tmp/dalamud.zip
+
+      - name: Run unit & adversarial tests
+        run: dotnet test Siren.Tests/Siren.Tests.csproj --configuration Release --verbosity normal
+
+      - name: Build Dalamud plugin
+        run: dotnet build Siren/Siren.csproj --configuration Release -p:DalamudLibPath="$DALAMUD_HOME/"
+
+      - name: Verify packaged zip contents
+        run: |
+          ZIP_PATH="$(find Siren/bin -name 'latest.zip' | head -n 1)"
+          test -n "$ZIP_PATH"
+          echo "Inspecting $ZIP_PATH"
+          unzip -l "$ZIP_PATH"
+          unzip -l "$ZIP_PATH" | grep -q 'Siren.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'Siren.Core.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'NAudio.Core.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'NAudio.WinMM.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'NLayer.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'NLayer.NAudioSupport.dll'
+          unzip -l "$ZIP_PATH" | grep -q 'Siren.json'
+
+      - name: Upload plugin package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Siren
+          path: Siren/bin/**/Siren/latest.zip
+          if-no-files-found: error
+          retention-days: 7

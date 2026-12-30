@@ -1,0 +1,231 @@
+using Siren.Audio;
+using Siren.Core.Audio;
+using Siren.Core.Security;
+using Siren.Core.Tracking;
+using Siren.Core.Tts;
+using Siren.Game;
+using Siren.Ipc;
+using Siren.Windows;
+using Dalamud.Game.Command;
+using Dalamud.Interface.Windowing;
+using Dalamud.IoC;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+
+namespace Siren;
+
+public sealed class Plugin : IDalamudPlugin
+{
+    private const string PrimaryCommand = "/siren";
+    private const string AliasCommand = "/sirentts";
+
+    [PluginService] internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
+    [PluginService] internal static ICommandManager CommandManager { get; private set; } = null!;
+    [PluginService] internal static IClientState ClientState { get; private set; } = null!;
+    [PluginService] internal static ICondition Condition { get; private set; } = null!;
+    [PluginService] internal static ITargetManager TargetManager { get; private set; } = null!;
+    [PluginService] internal static IObjectTable ObjectTable { get; private set; } = null!;
+    [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
+    [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
+    [PluginService] internal static IFramework Framework { get; private set; } = null!;
+    [PluginService] internal static IPluginLog Log { get; private set; } = null!;
+
+    private readonly Configuration configuration;
+    private readonly CastTracker tracker;
+    private readonly DalamudCastSource castSource;
+    private readonly HttpClient httpClient;
+    private readonly WaveOutAudioPlayer audioPlayer;
+    private readonly TtsOrchestrator orchestrator;
+    private readonly SirenIpc ipc;
+    private readonly CancellationTokenSource shutdownCts = new();
+    private readonly WindowSystem windowSystem = new("Siren");
+    private readonly ConfigWindow configWindow;
+    private readonly CastOverlayWindow overlayWindow;
+
+    private volatile string? lastStatus;
+
+    public Plugin()
+    {
+        configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        tracker = new CastTracker();
+        castSource = new DalamudCastSource(ClientState, Condition, TargetManager, ObjectTable, DataManager);
+
+        httpClient = new HttpClient
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
+        httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("Siren/0.1");
+
+        var voicevoxProvider = new VoicevoxTtsProvider(httpClient);
+        ITtsProvider[] providers =
+        [
+            new OpenAiCompatibleTtsProvider(httpClient),
+            voicevoxProvider,
+            new GoogleCloudTtsProvider(httpClient),
+            new AmazonPollyTtsProvider(httpClient),
+            new AzureSpeechTtsProvider(httpClient),
+            new ElevenLabsTtsProvider(httpClient),
+        ];
+
+        var cacheDir = Path.Combine(PluginInterface.GetPluginConfigDirectory(), "tts-cache");
+        var diskCache = new AudioDiskCache(cacheDir);
+        audioPlayer = new WaveOutAudioPlayer();
+        orchestrator = new TtsOrchestrator(providers, diskCache, audioPlayer);
+
+        ipc = new SirenIpc(PluginInterface, QueueSpeak);
+
+        configWindow = new ConfigWindow(
+            configuration,
+            tracker,
+            orchestrator,
+            audioPlayer,
+            voicevoxProvider,
+            QueueSpeak,
+            () => lastStatus,
+            msg => lastStatus = msg);
+
+        overlayWindow = new CastOverlayWindow(configuration.Settings, tracker, TextureProvider);
+
+        windowSystem.AddWindow(configWindow);
+        windowSystem.AddWindow(overlayWindow);
+
+        var commandInfo = new CommandInfo(OnCommand)
+        {
+            HelpMessage = "Open Siren settings. Subcommands: toggle, stop, speak <text>",
+        };
+        CommandManager.AddHandler(PrimaryCommand, commandInfo);
+        CommandManager.AddHandler(AliasCommand, commandInfo);
+
+        Framework.Update += OnFrameworkUpdate;
+        ClientState.TerritoryChanged += OnTerritoryChanged;
+        PluginInterface.UiBuilder.Draw += windowSystem.Draw;
+        PluginInterface.UiBuilder.OpenConfigUi += ToggleConfigUi;
+        PluginInterface.UiBuilder.OpenMainUi += ToggleConfigUi;
+
+        Log.Information("Siren initialized.");
+    }
+
+    public void Dispose()
+    {
+        PluginInterface.UiBuilder.Draw -= windowSystem.Draw;
+        PluginInterface.UiBuilder.OpenConfigUi -= ToggleConfigUi;
+        PluginInterface.UiBuilder.OpenMainUi -= ToggleConfigUi;
+        Framework.Update -= OnFrameworkUpdate;
+        ClientState.TerritoryChanged -= OnTerritoryChanged;
+
+        CommandManager.RemoveHandler(PrimaryCommand);
+        CommandManager.RemoveHandler(AliasCommand);
+
+        ipc.Dispose();
+
+        shutdownCts.Cancel();
+        windowSystem.RemoveAllWindows();
+        configWindow.Dispose();
+        overlayWindow.Dispose();
+        audioPlayer.Dispose();
+        httpClient.Dispose();
+        shutdownCts.Dispose();
+    }
+
+    private void OnFrameworkUpdate(IFramework framework)
+    {
+        var settings = configuration.Settings;
+        if (!settings.Enabled && !settings.OverlayEnabled)
+        {
+            return;
+        }
+
+        var snapshots = castSource.CollectSnapshots(settings);
+        var events = tracker.Update(snapshots, settings, DateTimeOffset.UtcNow);
+
+        foreach (var ev in events)
+        {
+            if (ev.WasMuted || string.IsNullOrWhiteSpace(ev.FormattedText))
+            {
+                continue;
+            }
+
+            QueueSpeak(ev.FormattedText);
+        }
+    }
+
+    private void OnTerritoryChanged(uint territoryId)
+    {
+        tracker.Reset();
+    }
+
+    private void QueueSpeak(string text)
+    {
+        var settings = configuration.Settings;
+        var token = shutdownCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await orchestrator.SpeakAsync(text, settings, token).ConfigureAwait(false);
+                lastStatus = $"Spoke: {TextSanitizer.SanitizeText(text)}";
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Normal shutdown cancellation.
+            }
+            catch (Exception ex)
+            {
+                var safeMessage = TextSanitizer.SanitizeError(
+                    ex.Message,
+                    settings.OpenAi.ApiKey,
+                    settings.GoogleCloud.ApiKey,
+                    settings.GoogleCloud.BearerToken,
+                    settings.AmazonPolly.AccessKeyId,
+                    settings.AmazonPolly.SecretAccessKey,
+                    settings.AmazonPolly.SessionToken,
+                    settings.AzureSpeech.SubscriptionKey,
+                    settings.ElevenLabs.ApiKey);
+
+                lastStatus = $"TTS error: {safeMessage}";
+                Log.Warning("TTS playback failed: {Message}", safeMessage);
+            }
+        }, token);
+    }
+
+    private void OnCommand(string command, string args)
+    {
+        var trimmed = args.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            ToggleConfigUi();
+            return;
+        }
+
+        if (trimmed.Equals("toggle", StringComparison.OrdinalIgnoreCase))
+        {
+            configuration.Settings.Enabled = !configuration.Settings.Enabled;
+            configuration.Save();
+            lastStatus = configuration.Settings.Enabled ? "Enabled" : "Paused";
+            return;
+        }
+
+        if (trimmed.Equals("stop", StringComparison.OrdinalIgnoreCase))
+        {
+            orchestrator.StopAll();
+            lastStatus = "Stopped active audio";
+            return;
+        }
+
+        if (trimmed.StartsWith("speak ", StringComparison.OrdinalIgnoreCase))
+        {
+            var phrase = TextSanitizer.SanitizeText(trimmed[6..]).Trim();
+            if (!string.IsNullOrEmpty(phrase))
+            {
+                QueueSpeak(phrase);
+            }
+
+            return;
+        }
+
+        ToggleConfigUi();
+    }
+
+    private void ToggleConfigUi() => configWindow.Toggle();
+}

@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      DALAMUD_HOME: /tmp/dalamud-api15
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download Dalamud API 15
+        run: |
+          mkdir -p "$DALAMUD_HOME"
+          curl -fsSL https://goatcorp.github.io/dalamud-distrib/latest.zip -o /tmp/dalamud.zip
+          unzip -qo /tmp/dalamud.zip -d "$DALAMUD_HOME"
+          rm -f /tmp/dalamud.zip
+
+      - name: Run tests
+        run: dotnet test Siren.Tests/Siren.Tests.csproj --configuration Release
+
+      - name: Build & package Release
+        run: dotnet build Siren/Siren.csproj --configuration Release -p:DalamudLibPath="$DALAMUD_HOME/"
+
+      - name: Stage release artifacts and update repo.json
+        id: meta
+        run: |
+          ZIP_PATH="$(find Siren/bin -name 'latest.zip' | head -n 1)"
+          MANIFEST_PATH="$(find Siren/bin -name 'Siren.json' | head -n 1)"
+          test -n "$ZIP_PATH" && test -n "$MANIFEST_PATH"
+          cp "$ZIP_PATH" Siren.zip
+          VERSION="$(jq -r '.AssemblyVersion' "$MANIFEST_PATH")"
+          REPO="${{ github.repository }}"
+          URL="https://github.com/${REPO}/releases/download/v${VERSION}/Siren.zip"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          jq --arg v "$VERSION" --arg url "$URL" --arg repo "https://github.com/${REPO}" \
+            '.[0].AssemblyVersion = $v | .[0].TestingAssemblyVersion = $v | .[0].RepoUrl = $repo | .[0].DownloadLinkInstall = $url | .[0].DownloadLinkTesting = $url | .[0].DownloadLinkUpdate = $url' \
+            repo.json > repo.json.tmp
+          mv repo.json.tmp repo.json
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Siren.zip
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: Siren v${{ steps.meta.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+
+      - name: Commit updated repo.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add repo.json
+          git diff --cached --quiet || git commit -m "chore: update repo.json for v${{ steps.meta.outputs.version }}"
+          git push origin HEAD:main
