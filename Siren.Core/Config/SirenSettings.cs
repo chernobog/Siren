@@ -90,8 +90,8 @@ public sealed class AzureSpeechTtsConfig
 public sealed class ElevenLabsTtsConfig
 {
     public string ApiKey { get; set; } = string.Empty;
-    public string VoiceId { get; set; } = "21m00Tcm4TlvDq8ikWAM";
-    public string ModelId { get; set; } = "eleven_turbo_v2_5";
+    public string VoiceId { get; set; } = string.Empty;
+    public string ModelId { get; set; } = "eleven_flash_v2_5";
     public string OutputFormat { get; set; } = "mp3_44100_128";
     public float Stability { get; set; } = 0.5f;
     public float SimilarityBoost { get; set; } = 0.75f;

@@ -6,7 +6,7 @@
     <Description>Modern Dalamud API 15 enemy-cast TTS plugin inspired by ACT.UltraScouter and ACT.TTSYukkuri. Watches Target, Focus Target, Target-of-Target, and auto-detected bosses with deduplication, pronunciation/mute dictionary rules (including ACT.UltraScouter TTSDictionary.*.txt import), disk/memory audio caching, pure managed WAV/MP3 playback via NAudio.WinMM + NLayer, and an optional lightweight cast-bar overlay.</Description>
     <RepoUrl>https://github.com/chernobog/Siren</RepoUrl>
     <Tags>tts;cast;callout;accessibility;voicevox;openai;audio</Tags>
-    <Version>0.1.0.3</Version>
+    <Version>0.1.0.4</Version>
   </PropertyGroup>
 
   <PropertyGroup>

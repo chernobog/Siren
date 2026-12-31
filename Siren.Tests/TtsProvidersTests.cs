@@ -234,15 +234,17 @@ public sealed class TtsProvidersTests : IDisposable
     public async Task ElevenLabsProviderHandlesPcmWrappedAsWav()
     {
         HttpRequestMessage? captured = null;
+        string? capturedBody = null;
         var rawPcm = new byte[48];
 
-        using var client = new HttpClient(new StubHandler((req, _) =>
+        using var client = new HttpClient(new StubHandler(async (req, ct) =>
         {
             captured = req;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            capturedBody = await req.Content!.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent(rawPcm),
-            });
+            };
         }));
 
         var provider = new ElevenLabsTtsProvider(client);
@@ -251,7 +253,7 @@ public sealed class TtsProvidersTests : IDisposable
             ElevenLabs = new ElevenLabsTtsConfig
             {
                 ApiKey = "xi-secret-key",
-                VoiceId = "21m00Tcm4TlvDq8ikWAM",
+                VoiceId = "testVoiceId1234567890",
                 OutputFormat = "pcm_24000",
             },
         };
@@ -260,8 +262,68 @@ public sealed class TtsProvidersTests : IDisposable
         Assert.NotNull(captured);
         Assert.Equal("xi-secret-key", captured.Headers.GetValues("xi-api-key").Single());
         Assert.Contains("output_format=pcm_24000", captured.RequestUri!.Query);
+        Assert.NotNull(capturedBody);
+        Assert.Contains("\"model_id\":\"eleven_flash_v2_5\"", capturedBody);
         Assert.Equal(AudioContainerFormat.Wav, result.Format);
         Assert.Equal(24000, WavParser.Parse(result.Data).SampleRate);
+    }
+
+    [Fact]
+    public async Task ElevenLabsDefaultsUseFlashV25AndRequireExplicitVoiceId()
+    {
+        var cfg = new ElevenLabsTtsConfig();
+        Assert.Equal("eleven_flash_v2_5", cfg.ModelId);
+        Assert.Equal(string.Empty, cfg.VoiceId);
+
+        using var client = new HttpClient(new StubHandler((_, _) =>
+            throw new InvalidOperationException("HTTP call must not be made without a Voice ID.")));
+
+        var provider = new ElevenLabsTtsProvider(client);
+        var settings = new SirenSettings
+        {
+            ElevenLabs = new ElevenLabsTtsConfig
+            {
+                ApiKey = "xi-secret-key",
+                VoiceId = "   ",
+            },
+        };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            provider.SynthesizeAsync("Raidwide", settings));
+        Assert.Contains("Voice ID", ex.Message);
+    }
+
+    [Fact]
+    public async Task ElevenLabsBlankModelIdFallsBackToFlashV25()
+    {
+        string? capturedBody = null;
+        var rawPcm = new byte[48];
+
+        using var client = new HttpClient(new StubHandler(async (req, ct) =>
+        {
+            capturedBody = await req.Content!.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(rawPcm),
+            };
+        }));
+
+        var provider = new ElevenLabsTtsProvider(client);
+        var settings = new SirenSettings
+        {
+            ElevenLabs = new ElevenLabsTtsConfig
+            {
+                ApiKey = "xi-secret-key",
+                VoiceId = "testVoiceId1234567890",
+                ModelId = "   ",
+                OutputFormat = "pcm_24000",
+            },
+        };
+
+        await provider.SynthesizeAsync("Tankbuster", settings);
+        Assert.NotNull(capturedBody);
+        Assert.Contains("\"model_id\":\"eleven_flash_v2_5\"", capturedBody);
+        Assert.Contains("eleven_flash_v2_5", provider.GetCacheKey(settings));
     }
 
     [Fact]
