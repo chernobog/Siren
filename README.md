@@ -61,6 +61,15 @@ Dalamud automatically checks the custom repository for new versions (or click **
 
 Open Siren with `/siren`, go to the **TTS Engine** tab, select your **TTS Provider**, and configure it as shown below.
 
+### Which backend should I pick?
+
+| Goal | Backend | Notes |
+| --- | --- | --- |
+| **Easiest setup with a generous free tier** *(no local server)* | **Google Cloud Text-to-Speech** or **Azure AI Speech** | Google Cloud has a built-in voice browser, free-tier filter, and monthly usage tracker (1M–4M free chars/mo depending on tier). Azure's Free F0 tier includes 500k neural chars/mo. |
+| **Easiest API-key setup** *(pay-as-you-go)* | **OpenAI Cloud TTS**, **ElevenLabs**, or **Amazon Polly** | Quickest if you already have an account or API key. |
+| **Free & offline desktop app** *(no Docker)* | **VOICEVOX / AivisSpeech / COEIROINK** | Standard desktop apps; great for Japanese and stylized callouts. |
+| **Free & offline self-hosted** *(Docker / technical users)* | **Kokoro-FastAPI** or **Speaches / Piper** *(via OpenAI-Compatible)* | Fast local neural voices with zero cloud cost; requires running a local container. |
+
 > **Transport security note:** Remote TTS endpoints require **HTTPS**. Plaintext **HTTP** is allowed for loopback (`127.0.0.1`, `localhost`, `::1`) when **Allow HTTP for localhost / loopback** is enabled, and blocked for non-loopback hosts unless you explicitly opt into **Allow HTTP for non-loopback LAN hosts (insecure)**.
 
 ---
@@ -69,7 +78,17 @@ Open Siren with `/siren`, go to the **TTS Engine** tab, select your **TTS Provid
 
 Works with OpenAI's official API as well as self-hosted OpenAI-compatible servers (Kokoro-FastAPI, Speaches/Piper, LocalAI). Siren appends `/audio/speech` automatically unless your Base URL already ends with `/audio/speech`.
 
-#### Option A: Kokoro-FastAPI (Local, Fast, Free — Recommended)
+#### Option A: OpenAI Cloud TTS (Hosted API Key)
+1. Create an API key at `https://platform.openai.com/api-keys`.
+2. In Siren, click the **OpenAI** preset:
+   - **Base URL:** `https://api.openai.com/v1`
+   - **API Key:** your `sk-...` key (masked in UI, sent via `Authorization: Bearer`)
+   - **Model:** `gpt-4o-mini-tts` (or `tts-1` for lowest latency)
+   - **Voice:** `alloy` (other options include `nova`, `shimmer`, `echo`, `onyx`, `fable`)
+   - **Format:** `wav`
+3. Click **Test Speak**.
+
+#### Option B: Kokoro-FastAPI (Self-Hosted via Docker — Free, Offline, Technical)
 1. Start Kokoro-FastAPI locally with Docker (CPU image shown; swap for GPU tag if desired):
    ```bash
    docker run -d --name kokoro-tts -p 127.0.0.1:8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest
@@ -83,7 +102,7 @@ Works with OpenAI's official API as well as self-hosted OpenAI-compatible server
    - **Allow HTTP for localhost / loopback:** Checked
 3. Click **Test Speak**.
 
-#### Option B: Speaches / Piper (Local, Lightweight)
+#### Option C: Speaches / Piper (Self-Hosted — Free, Lightweight, Technical)
 1. Run Speaches on `127.0.0.1:8000` (see the Speaches / Piper docs for container setup and pulling voice models).
 2. In Siren, click the **Speaches / Piper** preset:
    - **Base URL:** `http://127.0.0.1:8000/v1`
@@ -92,16 +111,6 @@ Works with OpenAI's official API as well as self-hosted OpenAI-compatible server
    - **Voice:** `af_heart` (or the model's voice name)
    - **Format:** `wav`
    - **Allow HTTP for localhost / loopback:** Checked
-3. Click **Test Speak**.
-
-#### Option C: OpenAI Cloud TTS
-1. Create an API key at `https://platform.openai.com/api-keys`.
-2. In Siren, click the **OpenAI** preset:
-   - **Base URL:** `https://api.openai.com/v1`
-   - **API Key:** your `sk-...` key (masked in UI, sent via `Authorization: Bearer`)
-   - **Model:** `gpt-4o-mini-tts` (or `tts-1` for lowest latency)
-   - **Voice:** `alloy` (other options include `nova`, `shimmer`, `echo`, `onyx`, `fable`)
-   - **Format:** `wav`
 3. Click **Test Speak**.
 
 ---
