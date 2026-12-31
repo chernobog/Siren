@@ -224,7 +224,7 @@ public static class CactbotUserScriptInstaller
                 return new CactbotScriptInstallStatus(
                     CactbotScriptInstallState.InstalledOutOfDate,
                     resolution,
-                    "Installed in raidboss.js, but port or token changed — click 'Install / Update raidboss.js'.");
+                    "Installed in raidboss.js, but script, port, or token changed — click 'Install / Update raidboss.js'.");
             }
 
             if (ContainsLegacyManualSnippet(content))

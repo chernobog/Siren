@@ -1686,6 +1686,18 @@ public sealed class ConfigWindow : Window, IDisposable
             {
                 ImGui.TextWrapped($"Listening on 127.0.0.1:{cactbotBridge.BoundPort} (received {cactbotBridge.ReceivedCount} callouts)");
             }
+
+            if (cactbotBridge.RejectedCount > 0)
+            {
+                using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1.0f, 0.82f, 0.40f, 1.0f)))
+                {
+                    ImGui.TextWrapped($"Rejected {cactbotBridge.RejectedCount} request(s). Last: {cactbotBridge.LastRejectedSummary}");
+                    if (!string.IsNullOrEmpty(cactbotBridge.LastRejectedOrigin))
+                    {
+                        ImGui.TextWrapped("Paste that origin into 'Extra allowed origin' below and click Apply / Restart.");
+                    }
+                }
+            }
         }
         else if (!string.IsNullOrEmpty(cactbotBridge.LastError))
         {
@@ -1751,7 +1763,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
         using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
         {
-            ImGui.TextWrapped("Allowed by default: overlayplugin.github.io, quisquous.github.io, localhost / 127.0.0.1, and file:// overlays (Origin: null). Click Apply / Restart after changing port or origin.");
+            ImGui.TextWrapped("Allowed by default: proxy.iinact.com, overlayplugin.github.io, quisquous.github.io (http/https), localhost / 127.0.0.1, and file:// overlays (Origin: null). Click Apply / Restart after changing port or origin.");
         }
 
         ImGui.Separator();

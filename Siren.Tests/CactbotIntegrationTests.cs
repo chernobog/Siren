@@ -193,18 +193,38 @@ public sealed class CactbotIntegrationTests
         Assert.Contains("Access-Control-Allow-Origin: https://overlayplugin.github.io", preflightOk, StringComparison.Ordinal);
         Assert.Contains("Access-Control-Allow-Private-Network: true", preflightOk, StringComparison.Ordinal);
 
+        // OPTIONS preflight from IINACT's default plaintext proxy origin succeeds.
+        var iinactPreflight = await SendRawHttpAsync(
+            port,
+            $"OPTIONS /speak HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://proxy.iinact.com\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Private-Network: true\r\n\r\n");
+        Assert.StartsWith("HTTP/1.1 204", iinactPreflight, StringComparison.Ordinal);
+        Assert.Contains("Access-Control-Allow-Origin: http://proxy.iinact.com", iinactPreflight, StringComparison.Ordinal);
+
         Assert.True(CactbotTtsBridgeServer.IsAllowedOrigin("null"));
+        Assert.True(CactbotTtsBridgeServer.IsAllowedOrigin("http://proxy.iinact.com"));
+        Assert.True(CactbotTtsBridgeServer.IsAllowedOrigin("https://proxy.iinact.com"));
+        Assert.True(CactbotTtsBridgeServer.IsAllowedOrigin("http://overlayplugin.github.io"));
+        Assert.True(CactbotTtsBridgeServer.IsAllowedOrigin("http://quisquous.github.io"));
+        Assert.True(CactbotTtsBridgeServer.IsAllowedOrigin("https://custom-cactbot.example.com", "https://custom-cactbot.example.com/"));
         Assert.True(CactbotTtsBridgeServer.IsAllowedOrigin("http://127.0.0.1:8080"));
         Assert.True(CactbotTtsBridgeServer.IsAllowedOrigin("http://localhost:3000"));
         Assert.False(CactbotTtsBridgeServer.IsAllowedOrigin("http://127.0.0.1:8080/evil"));
         Assert.False(CactbotTtsBridgeServer.IsAllowedOrigin("https://evil.example.com"));
 
-        // Adversarial: disallowed Origin -> 403 with no Access-Control-Allow-Origin.
+        // Script logs non-sensitive warnings without leaking token in preview.
+        Assert.Contains("[Siren TTS]", script, StringComparison.Ordinal);
+        Assert.DoesNotContain(token, preview, StringComparison.Ordinal);
+
+        // Adversarial: disallowed Origin -> 403 with no Access-Control-Allow-Origin and recorded diagnostics.
         var evilOrigin = await SendRawHttpAsync(
             port,
             $"POST /speak HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example.com\r\nX-Siren-Token: {token}\r\nContent-Length: {Encoding.UTF8.GetByteCount(bearerBody)}\r\n\r\n{bearerBody}");
         Assert.StartsWith("HTTP/1.1 403", evilOrigin, StringComparison.Ordinal);
         Assert.DoesNotContain("Access-Control-Allow-Origin", evilOrigin, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, server.RejectedCount);
+        Assert.Equal("https://evil.example.com", server.LastRejectedOrigin);
+        Assert.Contains("403 origin_forbidden", server.LastRejectedSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain(token, server.LastRejectedSummary, StringComparison.Ordinal);
 
         // Missing, wrong, and query-string-only tokens -> 401.
         var missingTok = await SendRawHttpAsync(
@@ -221,6 +241,9 @@ public sealed class CactbotIntegrationTests
             port,
             $"POST /speak?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {Encoding.UTF8.GetByteCount(bearerBody)}\r\n\r\n{bearerBody}");
         Assert.StartsWith("HTTP/1.1 401", queryTok, StringComparison.Ordinal);
+        Assert.Equal(4, server.RejectedCount);
+        Assert.Contains("401 unauthorized", server.LastRejectedSummary, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, server.LastRejectedOrigin);
 
         // Wrong path -> 404, wrong method -> 405, Transfer-Encoding -> 400.
         Assert.StartsWith("HTTP/1.1 404", await SendRawHttpAsync(port, $"POST /other HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n"), StringComparison.Ordinal);
@@ -240,6 +263,12 @@ public sealed class CactbotIntegrationTests
         Assert.StartsWith("HTTP/1.1 429", await SendRawHttpAsync(port, $"POST /speak HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Siren-Token: {token}\r\nContent-Length: {Encoding.UTF8.GetByteCount(bearerBody)}\r\n\r\n{bearerBody}"), StringComparison.Ordinal);
 
         Assert.Equal(3, server.ReceivedCount);
+
+        // Restarting the bridge clears stale rejected diagnostics.
+        Assert.True(server.Start(0, token, extraAllowedOrigin: "https://custom-cactbot.example.com/", allowEphemeralPort: true));
+        Assert.Equal(0, server.RejectedCount);
+        Assert.Equal(string.Empty, server.LastRejectedSummary);
+        Assert.Equal(string.Empty, server.LastRejectedOrigin);
     }
 
     private static async Task<string> SendRawHttpAsync(int port, string rawRequest)

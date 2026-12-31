@@ -22,7 +22,11 @@ public sealed class CactbotTtsBridgeServer : IDisposable
     private static readonly string[] DefaultAllowedOrigins =
     [
         "https://overlayplugin.github.io",
+        "http://overlayplugin.github.io",
         "https://quisquous.github.io",
+        "http://quisquous.github.io",
+        "https://proxy.iinact.com",
+        "http://proxy.iinact.com",
     ];
 
     private readonly Action<string> onSpeak;
@@ -40,6 +44,9 @@ public sealed class CactbotTtsBridgeServer : IDisposable
     private volatile int boundPort;
     private volatile string lastError = string.Empty;
     private long receivedCount;
+    private long rejectedCount;
+    private volatile string lastRejectedSummary = string.Empty;
+    private volatile string lastRejectedOrigin = string.Empty;
     private long lastMessageUtcTicks;
     private bool disposed;
 
@@ -60,6 +67,12 @@ public sealed class CactbotTtsBridgeServer : IDisposable
     public string LastError => lastError;
 
     public long ReceivedCount => Interlocked.Read(ref receivedCount);
+
+    public long RejectedCount => Interlocked.Read(ref rejectedCount);
+
+    public string LastRejectedSummary => lastRejectedSummary;
+
+    public string LastRejectedOrigin => lastRejectedOrigin;
 
     public DateTimeOffset? LastMessageUtc
     {
@@ -111,7 +124,7 @@ public sealed class CactbotTtsBridgeServer : IDisposable
 
         if (!string.IsNullOrWhiteSpace(extraAllowedOrigin))
         {
-            var extraTrimmed = extraAllowedOrigin.Trim();
+            var extraTrimmed = extraAllowedOrigin.Trim().TrimEnd('/');
             if (TryParseExactOrigin(extraTrimmed, out var extraUri)
                 && string.Equals(uri.Scheme, extraUri.Scheme, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(uri.Authority, extraUri.Authority, StringComparison.OrdinalIgnoreCase))
@@ -147,7 +160,15 @@ public sealed class CactbotTtsBridgeServer : IDisposable
                     'X-Siren-Token': SIREN_TOKEN,
                   },
                   body: JSON.stringify({ text: out }),
-                }).catch(() => {});
+                })
+                  .then((res) => {
+                    if (!res.ok) {
+                      console.warn(`[Siren TTS] Bridge returned HTTP ${res.status}`);
+                    }
+                  })
+                  .catch((err) => {
+                    console.warn('[Siren TTS] Bridge request failed:', err);
+                  });
                 return '';
               };
             })();
@@ -173,7 +194,15 @@ public sealed class CactbotTtsBridgeServer : IDisposable
                     'X-Siren-Token': SIREN_TOKEN,
                   },
                   body: JSON.stringify({ text: out }),
-                }).catch(() => {});
+                })
+                  .then((res) => {
+                    if (!res.ok) {
+                      console.warn(`[Siren TTS] Bridge returned HTTP ${res.status}`);
+                    }
+                  })
+                  .catch((err) => {
+                    console.warn('[Siren TTS] Bridge request failed:', err);
+                  });
                 return '';
               };
             })();
@@ -214,7 +243,12 @@ public sealed class CactbotTtsBridgeServer : IDisposable
             }
 
             expectedTokenHash = SHA256.HashData(Encoding.UTF8.GetBytes(validatedToken));
-            configuredExtraOrigin = string.IsNullOrWhiteSpace(extraAllowedOrigin) ? null : extraAllowedOrigin.Trim();
+            configuredExtraOrigin = string.IsNullOrWhiteSpace(extraAllowedOrigin)
+                ? null
+                : extraAllowedOrigin.Trim().TrimEnd('/');
+            Interlocked.Exchange(ref rejectedCount, 0);
+            lastRejectedSummary = string.Empty;
+            lastRejectedOrigin = string.Empty;
 
             try
             {
@@ -402,6 +436,7 @@ public sealed class CactbotTtsBridgeServer : IDisposable
         {
             if (!originAllowed)
             {
+                RecordRejected(403, "origin_forbidden", origin);
                 await SendResponseAsync(stream, 403, "Forbidden", "{\"error\":\"origin_forbidden\"}", null, false, ct).ConfigureAwait(false);
                 return;
             }
@@ -420,6 +455,7 @@ public sealed class CactbotTtsBridgeServer : IDisposable
 
         if (hasOrigin && !originAllowed)
         {
+            RecordRejected(403, "origin_forbidden", origin);
             await SendResponseAsync(stream, 403, "Forbidden", "{\"error\":\"origin_forbidden\"}", null, false, ct).ConfigureAwait(false);
             return;
         }
@@ -448,12 +484,14 @@ public sealed class CactbotTtsBridgeServer : IDisposable
 
         if (!IsAuthorized(headers))
         {
+            RecordRejected(401, "unauthorized (token mismatch - click Install / Update raidboss.js)", origin);
             await SendResponseAsync(stream, 401, "Unauthorized", "{\"error\":\"unauthorized\"}", corsOrigin, false, ct).ConfigureAwait(false);
             return;
         }
 
         if (!rateLimiter.TryAcquire())
         {
+            RecordRejected(429, "rate_limited", origin);
             await SendResponseAsync(stream, 429, "Too Many Requests", "{\"error\":\"rate_limited\"}", corsOrigin, false, ct).ConfigureAwait(false);
             return;
         }
@@ -473,6 +511,7 @@ public sealed class CactbotTtsBridgeServer : IDisposable
                 || !doc.RootElement.TryGetProperty("text", out var textProp)
                 || textProp.ValueKind != JsonValueKind.String)
             {
+                RecordRejected(400, "invalid_json_schema", origin);
                 await SendResponseAsync(stream, 400, "Bad Request", "{\"error\":\"invalid_json_schema\"}", corsOrigin, false, ct).ConfigureAwait(false);
                 return;
             }
@@ -481,6 +520,7 @@ public sealed class CactbotTtsBridgeServer : IDisposable
         }
         catch (JsonException)
         {
+            RecordRejected(400, "invalid_json", origin);
             await SendResponseAsync(stream, 400, "Bad Request", "{\"error\":\"invalid_json\"}", corsOrigin, false, ct).ConfigureAwait(false);
             return;
         }
@@ -532,6 +572,24 @@ public sealed class CactbotTtsBridgeServer : IDisposable
 
         var candidateHash = SHA256.HashData(Encoding.UTF8.GetBytes(candidate));
         return CryptographicOperations.FixedTimeEquals(candidateHash, expected);
+    }
+
+    private void RecordRejected(int statusCode, string reason, string? origin)
+    {
+        Interlocked.Increment(ref rejectedCount);
+
+        var safeOrigin = string.IsNullOrWhiteSpace(origin)
+            ? string.Empty
+            : TextSanitizer.SanitizeText(origin).Trim();
+        if (safeOrigin.Length > 128)
+        {
+            safeOrigin = safeOrigin[..128] + "...";
+        }
+
+        lastRejectedOrigin = string.Equals(reason, "origin_forbidden", StringComparison.Ordinal) ? safeOrigin : string.Empty;
+        lastRejectedSummary = string.IsNullOrEmpty(safeOrigin)
+            ? $"{statusCode} {reason}"
+            : $"{statusCode} {reason} (from {safeOrigin})";
     }
 
     private static async Task<(string? HeaderText, byte[] BodyPrefix, bool TooLarge)> ReadHeadersAsync(

@@ -53,3 +53,13 @@ In the **Tracking** tab (or via the quick preset in **Cactbot / IINACT**):
 - Toggle **High-End Duties only** (Extreme / Savage / Ultimate) or **Interruptible casts only**.
 - Mute individual zones by territory ID (add/remove the current zone directly from the UI).
 - Click **Apply Cactbot Duty Preset** to mute Trials, Raids, and Ultimates while leaving Open World and Dungeons active.
+
+---
+
+## Troubleshooting
+
+### Cactbot is silent and Siren shows `received 0 callouts`
+
+1. **Blocked overlay origin (`403 origin_forbidden`):** Siren allows `proxy.iinact.com`, `overlayplugin.github.io`, and `quisquous.github.io` (both `http://` and `https://`), plus `localhost`, `127.0.0.1`, and `file://` (`Origin: null`) by default. If you load Cactbot from another host, Siren displays the rejected request and origin right beneath the `Listening on 127.0.0.1:...` line—paste that origin into **Extra allowed origin (optional)** and click **Apply / Restart**.
+2. **Token mismatch (`401 unauthorized`):** If you regenerated your token or updated Siren, click **Install / Update `raidboss.js`** and reload your Cactbot overlay.
+3. **Browser/webview console warnings:** Siren's generated `raidboss.js` logs `[Siren TTS]` warnings to the overlay's DevTools console whenever a request returns a non-OK HTTP status or fails at the network layer (for example, if a strict overlay runner blocks `http://127.0.0.1` loopback requests from an `https://` page).
