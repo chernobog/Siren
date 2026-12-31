@@ -1686,6 +1686,18 @@ public sealed class ConfigWindow : Window, IDisposable
             {
                 ImGui.TextWrapped($"Listening on 127.0.0.1:{cactbotBridge.BoundPort} (received {cactbotBridge.ReceivedCount} callouts)");
             }
+
+            if (cactbotBridge.RejectedCount > 0)
+            {
+                using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1.0f, 0.82f, 0.40f, 1.0f)))
+                {
+                    ImGui.TextWrapped($"Rejected {cactbotBridge.RejectedCount} request(s). Last: {cactbotBridge.LastRejectedSummary}");
+                    if (!string.IsNullOrEmpty(cactbotBridge.LastRejectedOrigin))
+                    {
+                        ImGui.TextWrapped("Paste that origin into 'Extra allowed origin' below and click Apply / Restart.");
+                    }
+                }
+            }
         }
         else if (!string.IsNullOrEmpty(cactbotBridge.LastError))
         {
@@ -1751,7 +1763,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
         using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
         {
-            ImGui.TextWrapped("Allowed by default: overlayplugin.github.io, quisquous.github.io, localhost / 127.0.0.1, and file:// overlays (Origin: null). Click Apply / Restart after changing port or origin.");
+            ImGui.TextWrapped("Allowed by default: proxy.iinact.com, overlayplugin.github.io, quisquous.github.io (http/https), localhost / 127.0.0.1, and file:// overlays (Origin: null). Click Apply / Restart after changing port or origin.");
         }
 
         ImGui.Separator();
@@ -1926,6 +1938,7 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextWrapped("2. Keep 'Force Google TTS' UNCHECKED in IINACT's Text to Speech tab so returning '' silences IINACT's built-in TTS.");
             ImGui.TextWrapped("3. Set Cactbot Raidboss 'Default alert output' to 'Text and TTS' or 'TTS Only', then reload your Cactbot overlay.");
             ImGui.TextWrapped("4. When this bridge is enabled, Siren automatically serializes speech and prioritizes Cactbot callouts over enemy cast-bar callouts.");
+            ImGui.TextWrapped($"5. Browsingway users: use Browsingway 2.x (1.7.2 blocks loopback requests in Chromium) and append &SIREN_URL=http://127.0.0.1:{cfg.Port} to your Raidboss Alerts overlay URL.");
         }
 
         ImGui.Separator();
