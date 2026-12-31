@@ -14,16 +14,21 @@ A modern, cross-platform **Dalamud API 15 (.NET 10)** plugin that announces enem
   - Tiered rule priority: **Action ID** → **Exact Name** → **Regex** (with explicit 50 ms ReDoS timeout protection).
   - Supports **ACT.UltraScouter `TTSDictionary.*.txt`** import (comments `#`, tab/space delimited, quoted fields, key-only = mute).
   - Strips control and Unicode BiDi override characters from untrusted strings before display or speech.
+- **Duty & Zone Filters**
+  - Mute enemy-cast tracking by duty category (Open World, Dungeons, Trials, Raids, Ultimates, Deep/Variant Dungeons, Field Operations, PvP), High-End Duties only, per-zone territory mute, **Interruptible casts only**, and a 1-click **Apply Cactbot Duty Preset**.
 - **6 Modern HTTP TTS Engines**
   1. **OpenAI-Compatible** (`/v1/audio/speech` — presets for **Kokoro-FastAPI**, **Speaches/Piper**, **OpenAI**, plus LocalAI)
   2. **VOICEVOX / AivisSpeech / COEIROINK** (`/speakers`, `/audio_query`, `/synthesis`)
-  3. **Google Cloud Text-to-Speech** (`X-Goog-Api-Key` header or OAuth Bearer token; never puts keys in URL query strings)
+  3. **Google Cloud Text-to-Speech** (`X-Goog-Api-Key` header or OAuth Bearer token; auto-populated searchable language/voice dropdowns via `/v1/voices`, voice-tier pricing hints & **Free-tier only** filter, Gemini-TTS `modelName` + style prompt support, and a persistent monthly usage & free-tier progress bar)
   4. **Amazon Polly** (pure C# AWS SigV4 signing; PCM wrapped to WAV or MP3)
   5. **Azure AI Speech** (XML-escaped SSML with prosody controls)
   6. **ElevenLabs** (MP3 or PCM wrapped to WAV)
+- **Cactbot / IINACT Integration**
+  - Opt-in loopback-only (`127.0.0.1`) HTTP TTS bridge with cross-platform auto-detection and a 1-click **Install / Update `raidboss.js`** installer (Windows, Linux, macOS).
+  - Cactbot-first priority & preemption over cast-bar callouts, configurable cast-bar yield delay (`150 ms`) & separation gap (`350 ms`), and automatic stale-cast dropping before synthesis.
 - **Pure Managed Audio Playback & Caching**
   - Uses `NAudio.WinMM 3.4.0` + `NLayer.NAudioSupport 3.1.1` for 100% pure managed WAV and MP3 decoding (no Windows Media Foundation / ACM codec dependency under Wine/Proton/CrossOver).
-  - Selectable output audio device (`System Default` or any enumerated WaveOut device), volume control, **Overlap** vs **Sequential Queue** playback, and **Stop All**.
+  - Selectable output audio device (`System Default` or any enumerated WaveOut device), volume control, **Overlap** vs **Sequential Queue** playback with configurable **Callout separation gap**, **Cactbot-first priority scheduling**, and **Stop All**.
   - **SHA-256 keyed disk cache** with atomic writes, symlink rejection, bounded reads, configurable LRU eviction, and concurrent **in-flight request deduplication** so simultaneous identical casts don't double-bill cloud APIs.
   - Clean `IAudioPlayer` abstraction ready for Dalamud's upcoming native `IAudioProvider` service once it ships in a future API release.
 - **Optional Lightweight ImGui Cast-Bar Overlay**
@@ -37,19 +42,20 @@ A modern, cross-platform **Dalamud API 15 (.NET 10)** plugin that announces enem
 
 ## Installation
 
-### Option 1: Custom Dalamud Plugin Repository
+Works on **Windows**, **Linux** (XIVLauncher.Core / Wine / Proton), and **macOS** (XIV on Mac).
 
-1. Push a `v0.1.0.0` tag (the included `release.yml` workflow builds `Siren.zip`, creates a GitHub Release, and updates `repo.json`).
-2. In-game, run `/xlsettings` → **Experimental** → **Custom Plugin Repositories**.
-3. Add the raw `repo.json` URL:
+1. In-game, run `/xlsettings` and open the **Experimental** tab.
+2. Under **Custom Plugin Repositories**, add:
    ```text
    https://raw.githubusercontent.com/chernobog/Siren/main/repo.json
    ```
-4. Save and install **Siren** from `/xlplugins`.
+3. Click **+** (if shown) and **Save and Close**.
+4. Open `/xlplugins`, search for **Siren**, and click **Install**.
+5. Run `/siren` to open settings, configure one of the TTS backends below, and click **Test Speak**.
 
-### Option 2: Local Dev Plugin
+### Updating
 
-Add the built `Siren.dll` directory under `/xlsettings` → **Experimental** → **Dev Plugin Locations**.
+Dalamud automatically checks the custom repository for new versions (or click **Check for Updates** in `/xlplugins`).
 
 ## Setting Up the 6 Modern HTTP TTS Backends
 
@@ -122,12 +128,13 @@ Ideal for crisp Japanese (and stylized) callouts with zero cloud cost.
 1. In Google Cloud Console, enable the **Cloud Text-to-Speech API** (`texttospeech.googleapis.com`) on a billing-enabled project.
 2. Under **APIs & Services → Credentials**, create an **API key** and restrict it strictly to **Cloud Text-to-Speech API** (alternatively, supply a short-lived **OAuth Bearer Token**).
 3. In Siren, select **Google Cloud Text-to-Speech**:
-   - **API Key (`X-Goog-Api-Key`):** your restricted key *(sent strictly in the `X-Goog-Api-Key` header, never in the URL query string)* — or use **OAuth Bearer Token** instead
-   - **Language Code:** e.g. `en-US` or `ja-JP`
-   - **Voice Name:** e.g. `en-US-Neural2-F` or `ja-JP-Neural2-B`
+   - **API Key (`X-Goog-Api-Key`):** your restricted key *(sent strictly in the `X-Goog-Api-Key` header, never in the URL query string)* — or use **OAuth Bearer Token** instead.
+   - **Language Code & Voice Name:** once an API key or OAuth token is entered, Siren automatically polls `GET /v1/voices` to populate searchable **Language Code** and **Voice Name** dropdowns (with a **Free-tier only** filter, **Refresh Voices** button, and **Manual entry** fallback toggle).
+   - **Pricing & Gemini-TTS:** dropdown entries show reference voice-tier pricing labels; selecting a paid-only Gemini-TTS voice reveals optional **Gemini Model** (default `gemini-2.5-flash-tts`) and **Style Prompt** fields plus a 1-click button to switch to the matching Chirp 3 HD free-tier voice.
    - **Audio Encoding:** `LINEAR16` (WAV, recommended) or `MP3`
    - **Speaking Rate:** `0.25–4.0` (default `1.00`)
-   - **Pitch (semitones):** `-20.0–20.0` (default `0.0`)
+   - **Pitch (semitones):** `-20.0–20.0` (default `0.0`) *(omitted automatically at neutral defaults for Chirp 3 HD / Journey / Studio voices)*
+   - **Monthly usage estimate:** Siren tracks local monthly usage aggregates in `siren.usage.json` (plus disk-cache savings and a UTC monthly reset) with a color-coded free-tier progress bar and collapsible tier breakdown.
 4. Click **Test Speak**.
 
 ---
@@ -199,7 +206,22 @@ Generates properly XML-escaped SSML (`<voice>` + `<prosody>`) sent to `https://{
 - **Prefer WAV / PCM formats:** WAV (`wav`, `LINEAR16`, `pcm`, `riff-24khz-16bit-mono-pcm`) skips decode overhead and plays cleanly across Windows, Linux (Wine/Proton), and macOS (CrossOver). MP3 is also fully supported via pure-managed `NLayer` decoding.
 - **Choose your Output Device:** Pick `System Default` or route Siren to a separate headset/mixer channel in the **TTS Engine** tab (click **Refresh** after plugging in a device).
 - **Test in-game fast:** Run `/siren speak Tank buster incoming` before pulling, or use the **Speak** button on any row under **Tracking → Recent Casts**.
-- **Control overlapping callouts:** Enable **Queue speech sequentially** if you prefer callouts played one after another instead of overlapping during hectic mechanic overlaps.
+- **Control overlapping callouts:** Enable **Queue speech sequentially** (and tune **Callout separation gap**) if you prefer callouts played one after another instead of overlapping during hectic mechanic overlaps.
+
+## Using Siren with Cactbot / IINACT
+
+Open `/siren` and switch to the **Cactbot / IINACT** tab:
+
+1. Check **Enable local Cactbot TTS bridge (127.0.0.1 only)**.
+2. Click **Install / Update `raidboss.js`**. Siren auto-detects IINACT's `cactbot_user` folder (including custom `CactbotUserDirectory` settings in `RainbowMage.OverlayPlugin.config.json`) on Windows, Linux (XIVLauncher.Core / Wine / Proton), and macOS (XIV on Mac), preserves existing user scripts using managed markers, and supports 1-click **Remove from `raidboss.js`**. *(An optional custom folder override and a collapsible manual snippet preview are also available.)*
+3. In IINACT's **Text to Speech** tab, keep **Force Google TTS** unchecked so returning `''` silences IINACT's built-in TTS.
+4. In Cactbot Raidboss settings, set **Default alert output** to **Text and TTS** or **TTS Only**, then reload your Cactbot overlay.
+
+### Priority, Separation & Timing
+
+- When the bridge is enabled, speech is automatically serialized and **Cactbot callouts always take priority** over enemy cast-bar callouts (`High` vs `Normal`), preempting a playing cast-bar callout when Cactbot speaks.
+- Enemy cast-bar callouts wait a brief **cast-bar yield delay** (default `150 ms`), observe the **callout separation gap** (default `350 ms`) so announcements don't blend together, and are automatically dropped **before TTS synthesis** if the cast finishes, gets interrupted, or falls below **Min remaining cast time to speak** (default `0.75s`).
+- Prefer not to hear enemy cast-bar callouts in Savage/Ultimate fights at all? Click **Apply Cactbot Duty Preset** to mute Trials, Raids, and Ultimates while keeping Open World and Dungeons active.
 
 ### Migrating from ACT.UltraScouter
 
@@ -211,7 +233,7 @@ In the **Callouts & Dictionary** tab, point the importer at your existing:
 
 Key+value lines import as **Exact Name** pronunciation overrides; key-only lines import as **Mute** rules.
 
-## Building & Testing
+## Building, Testing & Developing
 
 Prerequisites: **.NET 10 SDK** and Dalamud API 15 assemblies (`latest.zip` extracted to `$DALAMUD_HOME`).
 
@@ -224,12 +246,21 @@ export DALAMUD_HOME=/path/to/dalamud-api15
 dotnet build Siren/Siren.csproj --configuration Release -p:DalamudLibPath="$DALAMUD_HOME/"
 ```
 
+### Testing a Local Build (Dev Plugin)
+
+Add the built `Siren.dll` directory (`Siren/bin/Release`) under `/xlsettings` → **Experimental** → **Dev Plugin Locations**.
+
+### Publishing Releases (Maintainers / Forks)
+
+Push a `v*` tag (for example `v0.1.0.3`) on `main`. The included [`.github/workflows/release.yml`](.github/workflows/release.yml) workflow runs tests, builds and verifies `Siren.zip`, attaches it to the GitHub Release, and updates `repo.json` automatically.
+
 ## Security Notes
 
 - **Encrypted credential storage:** API keys and tokens are stored encrypted separately in `siren.secrets.json` using Windows/Wine CurrentUser DPAPI (`ProtectedData`) with domain entropy and buffer zeroization—never in plaintext inside `Siren.json`. Any legacy plaintext credentials found in `Siren.json` are migrated and scrubbed automatically on load.
 - **Strict transport security:** Remote TTS endpoints require **HTTPS** (TLS 1.2+ only) unless you explicitly opt into insecure LAN HTTP. Automatic HTTP redirects, cookies, and automatic decompression are disabled to prevent SSRF/credential forwarding and decompression bombs.
 - **Header & error hygiene:** API keys are masked in the UI, validated against control/CRLF characters, passed strictly in HTTP headers (never query strings), and redacted (raw, trimmed, and URL-encoded) from error messages. AWS SigV4 inputs are validated against delimiter injection.
-- **Filesystem & cache hardening:** Cache files use SHA-256 hex filenames only (zero raw cast text in paths), private atomic temp-file writes (`0700`/`0600` on POSIX), active and dangling symlink rejection, UNC/network path rejection on dictionary imports, bounded reads (16 MiB audio / 2 MiB dictionary / 5,000 rule cap), and WAV integrity verification with automatic corrupt-entry eviction.
+- **Filesystem & cache hardening:** Cache files use SHA-256 hex filenames only (zero raw cast text in paths), private atomic temp-file writes (`0700`/`0600` on POSIX), active and dangling symlink rejection, UNC/network path rejection on dictionary imports, bounded reads (16 MiB audio / 2 MiB dictionary / 5,000 rule cap), and WAV integrity verification with automatic corrupt-entry eviction. Monthly Google Cloud usage tracking (`siren.usage.json`) stores only numeric aggregates (never spoken text) with atomic `0600` writes and symlink rejection.
+- **Cactbot loopback bridge & script installer hardening:** The optional bridge binds strictly to `127.0.0.1` (never `0.0.0.0`), requires a 192-bit CSPRNG token sent via `X-Siren-Token` or `Authorization: Bearer` (verified via constant-time SHA-256 comparison), enforces a strict CORS origin allowlist with Private Network Access preflight handling, and caps headers (`8 KiB`), body (`4 KiB`), concurrent connections (`8`), and request rate. The `raidboss.js` installer rejects symlinks, dangling symlinks, UNC/relative/control-char paths, remote HTTP URLs, corrupt markers, and files over `512 KiB`, writing atomically (`0600` on POSIX) while keeping tokens out of status/error messages and previews.
 - **Abuse & DoS limits:** Third-party `Siren.Speak` IPC can be disabled in **Tracking**, enforces a token-bucket rate limit (10 burst / 5 per second), and truncates text to 500 characters. Regex dictionary rules enforce a 50 ms timeout, and both HTTP synthesis and audio playback are capped at 8 concurrent operations.
 - **UI & log safety:** Control and Unicode BiDi override/isolate characters are stripped from untrusted game/user/error text before display or speech.
 
