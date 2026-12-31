@@ -18,7 +18,7 @@ public enum CactbotScriptInstallState
 public sealed record CactbotTargetDirectoryResolution(
     string? TargetDirectory,
     string? TargetFilePath,
-    string? LinuxPathHint,
+    string? HostPathHint,
     bool IinactConfigDetected,
     string SourceDescription,
     string? ErrorMessage = null);
@@ -43,9 +43,9 @@ public static class CactbotUserScriptInstaller
     private const string LegacySnippetComment = "// Siren local TTS bridge for Cactbot + IINACT";
     private const string LegacySnippetTokenHeader = "X-Siren-Token";
 
-    public static string? FormatLinuxPathHint(string? path)
+    public static string? FormatHostPathHint(string? path, bool isWineEnvironment)
     {
-        if (string.IsNullOrEmpty(path))
+        if (!isWineEnvironment || string.IsNullOrEmpty(path))
         {
             return null;
         }
@@ -59,7 +59,7 @@ public static class CactbotUserScriptInstaller
         return null;
     }
 
-    public static string TranslateLinuxPathForWine(string path)
+    public static string TranslatePosixPathForWine(string path)
     {
         if (string.IsNullOrEmpty(path))
         {
@@ -74,13 +74,26 @@ public static class CactbotUserScriptInstaller
         return path;
     }
 
+    private static bool IsWinePosixZRootAvailable()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        // Linux Wine / Proton markers and macOS (XIV on Mac) Wine markers.
+        return File.Exists(@"Z:\etc\os-release")
+               || (Directory.Exists(@"Z:\home") && Directory.Exists(@"Z:\usr"))
+               || File.Exists(@"Z:\System\Library\CoreServices\SystemVersion.plist")
+               || (Directory.Exists(@"Z:\Users") && Directory.Exists(@"Z:\Applications"));
+    }
+
     public static CactbotTargetDirectoryResolution ResolveTargetDirectory(
         string sirenConfigDirectory,
         string? customUserDirectory = null,
-        bool? treatZDriveAsLinuxRoot = null)
+        bool? treatZDriveAsPosixRoot = null)
     {
-        var useWineZ = treatZDriveAsLinuxRoot
-                       ?? (OperatingSystem.IsWindows() && (Directory.Exists(@"Z:\home") || File.Exists(@"Z:\etc\os-release")));
+        var useWineZ = treatZDriveAsPosixRoot ?? IsWinePosixZRootAvailable();
 
         if (!string.IsNullOrWhiteSpace(customUserDirectory))
         {
@@ -133,7 +146,7 @@ public static class CactbotUserScriptInstaller
             return new CactbotTargetDirectoryResolution(
                 userDir,
                 targetFile,
-                FormatLinuxPathHint(targetFile),
+                FormatHostPathHint(targetFile, useWineZ),
                 iinactDetected,
                 source);
         }
@@ -481,7 +494,7 @@ public static class CactbotUserScriptInstaller
             && candidate.StartsWith('/')
             && !candidate.StartsWith("//", StringComparison.Ordinal))
         {
-            candidate = TranslateLinuxPathForWine(candidate);
+            candidate = TranslatePosixPathForWine(candidate);
         }
 
         if (!Path.IsPathFullyQualified(candidate))
@@ -496,7 +509,7 @@ public static class CactbotUserScriptInstaller
             return new CactbotTargetDirectoryResolution(
                 fullDir,
                 targetFile,
-                FormatLinuxPathHint(targetFile),
+                FormatHostPathHint(targetFile, useWineZ),
                 Directory.Exists(fullDir),
                 sourceDescription);
         }

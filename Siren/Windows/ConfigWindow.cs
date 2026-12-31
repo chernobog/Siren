@@ -1698,9 +1698,9 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextWrapped(installStatus.Message);
         }
 
-        if (!string.IsNullOrEmpty(installStatus.Resolution.LinuxPathHint))
+        if (!string.IsNullOrEmpty(installStatus.Resolution.HostPathHint))
         {
-            ImGui.TextWrapped($"Linux path: {installStatus.Resolution.LinuxPathHint}");
+            ImGui.TextWrapped($"Host path: {installStatus.Resolution.HostPathHint}");
             using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
             {
                 ImGui.TextWrapped($"Wine path: {installStatus.Resolution.TargetFilePath}");
@@ -1752,7 +1752,7 @@ public sealed class ConfigWindow : Window, IDisposable
             }
         }
 
-        var pathToCopy = installStatus.Resolution.LinuxPathHint ?? installStatus.Resolution.TargetFilePath;
+        var pathToCopy = installStatus.Resolution.HostPathHint ?? installStatus.Resolution.TargetFilePath;
         ImGui.SameLine();
         using (ImRaii.Disabled(string.IsNullOrEmpty(pathToCopy)))
         {
@@ -1818,7 +1818,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
         using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
         {
-            ImGui.TextWrapped("Leave blank to auto-detect IINACT's cactbot_user folder. Accepts Windows/Wine paths or Linux /... paths.");
+            ImGui.TextWrapped("Leave blank to auto-detect IINACT's cactbot_user folder (accepts Windows, Wine, or Unix /... paths).");
         }
 
         if (ImGui.CollapsingHeader("Manual Copy & Script Preview"))
@@ -1844,7 +1844,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.TextUnformatted("Setup Checklist");
         using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
         {
-            ImGui.TextWrapped("1. Click 'Install / Update raidboss.js' above (auto-detects IINACT's cactbot_user folder - works inside Linux / XIVLauncher / Wine / Proton without manually browsing prefixes).");
+            ImGui.TextWrapped("1. Click 'Install / Update raidboss.js' above (auto-detects IINACT's cactbot_user folder on Windows, Linux, and macOS).");
             ImGui.TextWrapped("2. Keep 'Force Google TTS' UNCHECKED in IINACT's Text to Speech tab so returning '' silences IINACT's built-in TTS.");
             ImGui.TextWrapped("3. Set Cactbot Raidboss 'Default alert output' to 'Text and TTS' or 'TTS Only', then reload your Cactbot overlay.");
             ImGui.TextWrapped("4. When this bridge is enabled, Siren automatically serializes speech and prioritizes Cactbot callouts over enemy cast-bar callouts.");

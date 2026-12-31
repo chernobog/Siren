@@ -64,20 +64,27 @@ public sealed class CactbotUserScriptInstallerTests : IDisposable
     }
 
     [Fact]
-    public void LinuxAndWinePathHelpers_TranslateCleanly()
+    public void HostAndWinePathHelpers_TranslateCleanlyAndGateOnWine()
     {
         Assert.Equal(
             "/home/user/.xlcore/pluginConfigs/IINACT/cactbot_user/raidboss.js",
-            CactbotUserScriptInstaller.FormatLinuxPathHint(@"Z:\home\user\.xlcore\pluginConfigs\IINACT\cactbot_user\raidboss.js"));
+            CactbotUserScriptInstaller.FormatHostPathHint(@"Z:\home\user\.xlcore\pluginConfigs\IINACT\cactbot_user\raidboss.js", isWineEnvironment: true));
+        Assert.Equal(
+            "/Users/alice/Library/Application Support/XIV on Mac/pluginConfigs/IINACT/cactbot_user/raidboss.js",
+            CactbotUserScriptInstaller.FormatHostPathHint(@"Z:\Users\alice\Library\Application Support\XIV on Mac\pluginConfigs\IINACT\cactbot_user\raidboss.js", isWineEnvironment: true));
         Assert.Equal(
             "/var/app/raidboss.js",
-            CactbotUserScriptInstaller.FormatLinuxPathHint("z:/var/app/raidboss.js"));
-        Assert.Null(CactbotUserScriptInstaller.FormatLinuxPathHint(@"C:\Users\me\raidboss.js"));
+            CactbotUserScriptInstaller.FormatHostPathHint("z:/var/app/raidboss.js", isWineEnvironment: true));
+        Assert.Null(CactbotUserScriptInstaller.FormatHostPathHint(@"Z:\Games\XIVLauncher\pluginConfigs\IINACT\cactbot_user\raidboss.js", isWineEnvironment: false));
+        Assert.Null(CactbotUserScriptInstaller.FormatHostPathHint(@"C:\Users\me\raidboss.js", isWineEnvironment: true));
 
         Assert.Equal(
             @"Z:\home\user\.xlcore\pluginConfigs\IINACT\cactbot_user",
-            CactbotUserScriptInstaller.TranslateLinuxPathForWine("/home/user/.xlcore/pluginConfigs/IINACT/cactbot_user"));
-        Assert.Equal("//server/share", CactbotUserScriptInstaller.TranslateLinuxPathForWine("//server/share"));
+            CactbotUserScriptInstaller.TranslatePosixPathForWine("/home/user/.xlcore/pluginConfigs/IINACT/cactbot_user"));
+        Assert.Equal(
+            @"Z:\Users\alice\cactbot_user",
+            CactbotUserScriptInstaller.TranslatePosixPathForWine("/Users/alice/cactbot_user"));
+        Assert.Equal("//server/share", CactbotUserScriptInstaller.TranslatePosixPathForWine("//server/share"));
     }
 
     [Fact]
