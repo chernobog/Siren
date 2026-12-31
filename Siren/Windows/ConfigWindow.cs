@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Security.Cryptography;
+using System.Text;
 using Siren.Core.Audio;
 using Siren.Core.Config;
 using Siren.Core.Models;
@@ -36,10 +38,14 @@ public sealed class ConfigWindow : Window, IDisposable
     private readonly TtsOrchestrator orchestrator;
     private readonly IAudioPlayer audioPlayer;
     private readonly VoicevoxTtsProvider voicevoxProvider;
+    private readonly GoogleCloudTtsProvider googleCloudProvider;
     private readonly Action<string> speakCallback;
     private readonly Func<string?> getLastStatus;
     private readonly Action<string> setStatus;
+    private readonly CancellationTokenSource disposeCts = new();
+    private readonly object googleFetchLock = new();
 
+    private CancellationTokenSource? activeGoogleFetchCts;
     private IReadOnlyList<AudioOutputDeviceInfo> cachedDevices;
     private long cachedDiskSizeBytes;
     private string testText = "Tank buster incoming";
@@ -48,6 +54,18 @@ public sealed class ConfigWindow : Window, IDisposable
     private volatile string speakerFetchMessage = string.Empty;
     private volatile bool isFetchingSpeakers;
     private volatile IReadOnlyList<VoicevoxSpeakerInfo> voicevoxSpeakers = [];
+    private volatile IReadOnlyList<GoogleCloudVoiceInfo> googleVoices = [];
+    private volatile IReadOnlyList<string> googleLanguages = [];
+    private volatile string googleVoiceFetchMessage = string.Empty;
+    private volatile bool isFetchingGoogleVoices;
+    private volatile string? lastGoogleFetchFingerprint;
+    private int googleFetchGeneration;
+    private string googleVoiceFilter = string.Empty;
+    private bool googleManualVoiceEntry;
+    private IReadOnlyList<GoogleCloudVoiceInfo>? cachedGoogleVoicesRef;
+    private string? cachedGoogleLang;
+    private string? cachedGoogleFilter;
+    private IReadOnlyList<GoogleCloudVoiceInfo> cachedFilteredGoogleVoices = [];
     private int newRuleMatchKind = (int)DictionaryMatchKind.ExactName;
     private string newRulePattern = string.Empty;
     private string newRuleReplacement = string.Empty;
@@ -61,6 +79,7 @@ public sealed class ConfigWindow : Window, IDisposable
         TtsOrchestrator orchestrator,
         IAudioPlayer audioPlayer,
         VoicevoxTtsProvider voicevoxProvider,
+        GoogleCloudTtsProvider googleCloudProvider,
         Action<string> speakCallback,
         Func<string?> getLastStatus,
         Action<string> setStatus)
@@ -72,6 +91,7 @@ public sealed class ConfigWindow : Window, IDisposable
         this.orchestrator = orchestrator;
         this.audioPlayer = audioPlayer;
         this.voicevoxProvider = voicevoxProvider;
+        this.googleCloudProvider = googleCloudProvider;
         this.speakCallback = speakCallback;
         this.getLastStatus = getLastStatus;
         this.setStatus = setStatus;
@@ -90,6 +110,29 @@ public sealed class ConfigWindow : Window, IDisposable
 
     public void Dispose()
     {
+        CancellationTokenSource? googleCts;
+        lock (googleFetchLock)
+        {
+            googleCts = activeGoogleFetchCts;
+            activeGoogleFetchCts = null;
+        }
+
+        if (googleCts is not null)
+        {
+            googleCts.Cancel();
+            googleCts.Dispose();
+        }
+
+        disposeCts.Cancel();
+        disposeCts.Dispose();
+    }
+
+    public void NotifyGoogleCloudAuthenticated()
+    {
+        if (googleVoices.Count == 0 && !isFetchingGoogleVoices)
+        {
+            lastGoogleFetchFingerprint = null;
+        }
     }
 
     public override void Draw()
@@ -110,10 +153,36 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         var status = getLastStatus();
-        if (!string.IsNullOrEmpty(status))
+        var cleanStatus = string.IsNullOrEmpty(status) ? string.Empty : TextSanitizer.SanitizeText(status);
+        var hasStatus = !string.IsNullOrEmpty(cleanStatus);
+
+        if (hasStatus)
         {
             ImGui.SameLine();
-            ImGui.TextDisabled($"| {TextSanitizer.SanitizeText(status)}");
+            if (ImGui.Button("Copy Status"))
+            {
+                ImGui.SetClipboardText(cleanStatus);
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Dismiss"))
+            {
+                setStatus(string.Empty);
+                hasStatus = false;
+            }
+        }
+
+        if (hasStatus)
+        {
+            var isError = cleanStatus.StartsWith("TTS error:", StringComparison.OrdinalIgnoreCase);
+            var textColor = isError
+                ? new Vector4(1.0f, 0.45f, 0.40f, 1.0f)
+                : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
+
+            using (ImRaii.PushColor(ImGuiCol.Text, textColor))
+            {
+                ImGui.TextWrapped(cleanStatus);
+            }
         }
 
         ImGui.Separator();
@@ -403,7 +472,14 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (!string.IsNullOrEmpty(importMessage))
         {
-            ImGui.TextDisabled(importMessage);
+            var isImportErr = importMessage.StartsWith("Import failed:", StringComparison.OrdinalIgnoreCase);
+            var color = isImportErr
+                ? new Vector4(1f, 0.45f, 0.40f, 1f)
+                : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
+            using (ImRaii.PushColor(ImGuiCol.Text, color))
+            {
+                ImGui.TextWrapped(importMessage);
+            }
         }
 
         ImGui.Separator();
@@ -445,7 +521,10 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (!string.IsNullOrEmpty(newRuleError))
         {
-            ImGui.TextColored(new Vector4(1f, 0.35f, 0.35f, 1f), newRuleError);
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1f, 0.35f, 0.35f, 1f)))
+            {
+                ImGui.TextWrapped(newRuleError);
+            }
         }
 
         ImGui.TextDisabled("Priority: Action ID -> Exact Name -> Regex");
@@ -726,7 +805,14 @@ public sealed class ConfigWindow : Window, IDisposable
         var fetchMsg = speakerFetchMessage;
         if (!string.IsNullOrEmpty(fetchMsg))
         {
-            ImGui.TextDisabled(fetchMsg);
+            var isFetchErr = fetchMsg.StartsWith("Failed:", StringComparison.OrdinalIgnoreCase);
+            var color = isFetchErr
+                ? new Vector4(1f, 0.45f, 0.40f, 1f)
+                : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
+            using (ImRaii.PushColor(ImGuiCol.Text, color))
+            {
+                ImGui.TextWrapped(fetchMsg);
+            }
         }
 
         var speakersSnapshot = voicevoxSpeakers;
@@ -780,10 +866,15 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             try
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(disposeCts.Token);
+                cts.CancelAfter(TimeSpan.FromSeconds(10));
                 var list = await voicevoxProvider.FetchSpeakersAsync(snapshot, cts.Token).ConfigureAwait(false);
                 voicevoxSpeakers = list;
                 speakerFetchMessage = $"Loaded {list.Count} speakers.";
+            }
+            catch (OperationCanceledException) when (disposeCts.IsCancellationRequested)
+            {
+                // Normal plugin unload.
             }
             catch (Exception ex)
             {
@@ -796,24 +887,306 @@ public sealed class ConfigWindow : Window, IDisposable
         });
     }
 
-    private static bool DrawGoogleCloudConfig(GoogleCloudTtsConfig cfg)
+    private bool DrawGoogleCloudConfig(GoogleCloudTtsConfig cfg)
     {
         var changed = false;
         var apiKey = cfg.ApiKey;
-        if (ImGui.InputText("API Key (X-Goog-Api-Key)", ref apiKey, 256, ImGuiInputTextFlags.Password)) { cfg.ApiKey = apiKey; changed = true; }
+        if (ImGui.InputText("API Key (X-Goog-Api-Key)", ref apiKey, 256, ImGuiInputTextFlags.Password))
+        {
+            cfg.ApiKey = apiKey;
+            changed = true;
+        }
+        var apiKeyActive = ImGui.IsItemActive();
+        var apiKeyCommitted = ImGui.IsItemDeactivatedAfterEdit();
+
         var bearer = cfg.BearerToken;
-        if (ImGui.InputText("OAuth Bearer Token (optional)", ref bearer, 512, ImGuiInputTextFlags.Password)) { cfg.BearerToken = bearer; changed = true; }
-        var lang = cfg.LanguageCode;
-        if (ImGui.InputText("Language Code", ref lang, 32)) { cfg.LanguageCode = lang; changed = true; }
-        var voice = cfg.VoiceName;
-        if (ImGui.InputText("Voice Name", ref voice, 128)) { cfg.VoiceName = voice; changed = true; }
+        if (ImGui.InputText("OAuth Bearer Token (optional)", ref bearer, 512, ImGuiInputTextFlags.Password))
+        {
+            cfg.BearerToken = bearer;
+            changed = true;
+        }
+        var bearerActive = ImGui.IsItemActive();
+        var bearerCommitted = ImGui.IsItemDeactivatedAfterEdit();
+
+        var hasCreds = !string.IsNullOrWhiteSpace(cfg.ApiKey) || !string.IsNullOrWhiteSpace(cfg.BearerToken);
+        if (!hasCreds)
+        {
+            CancelAndClearGoogleVoices();
+        }
+        else if (!apiKeyActive && !bearerActive)
+        {
+            var fingerprint = ComputeGoogleAuthFingerprint(cfg);
+            if (!string.Equals(lastGoogleFetchFingerprint, fingerprint, StringComparison.Ordinal)
+                || ((apiKeyCommitted || bearerCommitted) && googleVoices.Count == 0 && !isFetchingGoogleVoices))
+            {
+                FetchGoogleVoicesAsync(cfg, fingerprint);
+            }
+        }
+
+        var voicesSnapshot = googleVoices;
+        var languagesSnapshot = googleLanguages;
+        var fetchMsg = googleVoiceFetchMessage;
+
+        using (ImRaii.Disabled(isFetchingGoogleVoices || !hasCreds))
+        {
+            var buttonLabel = isFetchingGoogleVoices
+                ? "Fetching Voices..."
+                : voicesSnapshot.Count > 0 ? "Refresh Voices" : "Fetch Voices";
+            if (ImGui.Button(buttonLabel))
+            {
+                FetchGoogleVoicesAsync(cfg, ComputeGoogleAuthFingerprint(cfg));
+            }
+        }
+
+        if (voicesSnapshot.Count > 0)
+        {
+            ImGui.SameLine();
+            ImGui.Checkbox("Manual entry##GoogleManual", ref googleManualVoiceEntry);
+        }
+
+        if (!string.IsNullOrEmpty(fetchMsg))
+        {
+            var isFetchErr = fetchMsg.StartsWith("Failed:", StringComparison.OrdinalIgnoreCase);
+            var color = isFetchErr
+                ? new Vector4(1f, 0.45f, 0.40f, 1f)
+                : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
+            using (ImRaii.PushColor(ImGuiCol.Text, color))
+            {
+                ImGui.TextWrapped(fetchMsg);
+            }
+        }
+
+        if (voicesSnapshot.Count > 0 && !googleManualVoiceEntry)
+        {
+            var langPreview = string.IsNullOrWhiteSpace(cfg.LanguageCode) ? "(Select language)" : cfg.LanguageCode;
+            using (var langCombo = ImRaii.Combo("Language Code", langPreview))
+            {
+                if (langCombo.Success)
+                {
+                    for (var i = 0; i < languagesSnapshot.Count; i++)
+                    {
+                        var langCode = languagesSnapshot[i];
+                        var isSelected = string.Equals(cfg.LanguageCode.Trim(), langCode, StringComparison.OrdinalIgnoreCase);
+                        using (ImRaii.PushId(i))
+                        {
+                            if (ImGui.Selectable(langCode, isSelected))
+                            {
+                                cfg.LanguageCode = langCode;
+                                changed = true;
+                                googleVoiceFilter = string.Empty;
+
+                                var langVoices = GoogleCloudTtsProvider.FilterVoicesByLanguage(voicesSnapshot, langCode);
+                                var currentMatches = langVoices.Any(v =>
+                                    string.Equals(v.Name, cfg.VoiceName.Trim(), StringComparison.OrdinalIgnoreCase));
+                                if (!currentMatches)
+                                {
+                                    var defaultVoice = GoogleCloudTtsProvider.SelectDefaultVoiceForLanguage(voicesSnapshot, langCode);
+                                    if (defaultVoice is not null)
+                                    {
+                                        cfg.VoiceName = defaultVoice.Name;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isSelected)
+                        {
+                            ImGui.SetItemDefaultFocus();
+                        }
+                    }
+                }
+            }
+
+            ImGui.InputText("Filter voices##GoogleVoiceFilter", ref googleVoiceFilter, 64);
+            if (!string.IsNullOrEmpty(googleVoiceFilter))
+            {
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Clear##GoogleVoiceFilter"))
+                {
+                    googleVoiceFilter = string.Empty;
+                }
+            }
+
+            if (!ReferenceEquals(cachedGoogleVoicesRef, voicesSnapshot)
+                || !string.Equals(cachedGoogleLang, cfg.LanguageCode, StringComparison.Ordinal)
+                || !string.Equals(cachedGoogleFilter, googleVoiceFilter, StringComparison.Ordinal))
+            {
+                cachedGoogleVoicesRef = voicesSnapshot;
+                cachedGoogleLang = cfg.LanguageCode;
+                cachedGoogleFilter = googleVoiceFilter;
+                cachedFilteredGoogleVoices = GoogleCloudTtsProvider.FilterVoicesByLanguage(
+                    voicesSnapshot,
+                    cfg.LanguageCode,
+                    googleVoiceFilter);
+            }
+
+            var matchedVoice = voicesSnapshot.FirstOrDefault(v =>
+                string.Equals(v.Name, cfg.VoiceName.Trim(), StringComparison.OrdinalIgnoreCase));
+            var voicePreview = matchedVoice is not null
+                ? GoogleCloudTtsProvider.FormatVoiceDisplayLabel(matchedVoice)
+                : string.IsNullOrWhiteSpace(cfg.VoiceName) ? "(Select voice)" : TextSanitizer.SanitizeText(cfg.VoiceName);
+
+            using (var voiceCombo = ImRaii.Combo("Voice Name", voicePreview))
+            {
+                if (voiceCombo.Success)
+                {
+                    if (cachedFilteredGoogleVoices.Count == 0)
+                    {
+                        ImGui.TextDisabled("No matching voices for this language/filter.");
+                    }
+                    else
+                    {
+                        for (var i = 0; i < cachedFilteredGoogleVoices.Count; i++)
+                        {
+                            var voiceInfo = cachedFilteredGoogleVoices[i];
+                            var isSelected = string.Equals(cfg.VoiceName.Trim(), voiceInfo.Name, StringComparison.OrdinalIgnoreCase);
+                            using (ImRaii.PushId(i))
+                            {
+                                if (ImGui.Selectable(GoogleCloudTtsProvider.FormatVoiceDisplayLabel(voiceInfo), isSelected))
+                                {
+                                    cfg.VoiceName = voiceInfo.Name;
+                                    changed = true;
+                                    if (string.IsNullOrWhiteSpace(cfg.LanguageCode) && voiceInfo.LanguageCodes.Count > 0)
+                                    {
+                                        cfg.LanguageCode = voiceInfo.LanguageCodes[0];
+                                    }
+                                }
+                            }
+
+                            if (isSelected)
+                            {
+                                ImGui.SetItemDefaultFocus();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            var lang = cfg.LanguageCode;
+            if (ImGui.InputText("Language Code", ref lang, 32)) { cfg.LanguageCode = lang; changed = true; }
+            var voice = cfg.VoiceName;
+            if (ImGui.InputText("Voice Name", ref voice, 128)) { cfg.VoiceName = voice; changed = true; }
+        }
+
         var encIdx = string.Equals(cfg.AudioEncoding, "MP3", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         if (ImGui.Combo("Audio Encoding", ref encIdx, GoogleEncodings, GoogleEncodings.Length)) { cfg.AudioEncoding = GoogleEncodings[encIdx]; changed = true; }
         var rate = cfg.SpeakingRate;
         if (ImGui.SliderFloat("Speaking Rate", ref rate, 0.25f, 4.0f, "%.2f")) { cfg.SpeakingRate = rate; changed = true; }
         var pitch = cfg.Pitch;
         if (ImGui.SliderFloat("Pitch (semitones)", ref pitch, -20.0f, 20.0f, "%.1f")) { cfg.Pitch = pitch; changed = true; }
+
+        if ((cfg.VoiceName.Contains("Chirp", StringComparison.OrdinalIgnoreCase)
+             || cfg.VoiceName.Contains("Journey", StringComparison.OrdinalIgnoreCase)
+             || cfg.VoiceName.Contains("Studio", StringComparison.OrdinalIgnoreCase))
+            && MathF.Abs(cfg.Pitch) >= 0.001f)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+            {
+                ImGui.TextWrapped("Note: Chirp / Journey / Studio voices do not support pitch adjustment; keep Pitch at 0.0.");
+            }
+        }
+
         return changed;
+    }
+
+    private void CancelAndClearGoogleVoices()
+    {
+        CancellationTokenSource? previous;
+        lock (googleFetchLock)
+        {
+            previous = activeGoogleFetchCts;
+            activeGoogleFetchCts = null;
+        }
+
+        if (previous is not null)
+        {
+            previous.Cancel();
+            previous.Dispose();
+        }
+
+        if (isFetchingGoogleVoices || lastGoogleFetchFingerprint is not null || googleVoices.Count > 0 || googleVoiceFetchMessage.Length > 0)
+        {
+            Interlocked.Increment(ref googleFetchGeneration);
+            isFetchingGoogleVoices = false;
+            lastGoogleFetchFingerprint = null;
+            googleVoices = [];
+            googleLanguages = [];
+            googleVoiceFetchMessage = string.Empty;
+        }
+    }
+
+    private static string ComputeGoogleAuthFingerprint(GoogleCloudTtsConfig cfg)
+    {
+        var input = $"{cfg.BearerToken.Trim()}\0{cfg.ApiKey.Trim()}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input)));
+    }
+
+    private void FetchGoogleVoicesAsync(GoogleCloudTtsConfig cfg, string authFingerprint)
+    {
+        var snapshot = new GoogleCloudTtsConfig
+        {
+            ApiKey = cfg.ApiKey,
+            BearerToken = cfg.BearerToken,
+        };
+
+        var generation = Interlocked.Increment(ref googleFetchGeneration);
+        CancellationTokenSource linkedCts;
+        lock (googleFetchLock)
+        {
+            if (disposeCts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            activeGoogleFetchCts?.Cancel();
+            activeGoogleFetchCts?.Dispose();
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(disposeCts.Token);
+            linkedCts.CancelAfter(TimeSpan.FromSeconds(15));
+            activeGoogleFetchCts = linkedCts;
+        }
+
+        lastGoogleFetchFingerprint = authFingerprint;
+        isFetchingGoogleVoices = true;
+        googleVoiceFetchMessage = "Loading Google Cloud voices...";
+
+        var fetchToken = linkedCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var list = await googleCloudProvider.FetchVoicesAsync(snapshot, fetchToken).ConfigureAwait(false);
+                var languages = GoogleCloudTtsProvider.ExtractLanguageCodes(list);
+                if (Volatile.Read(ref googleFetchGeneration) == generation)
+                {
+                    googleVoices = list;
+                    googleLanguages = languages;
+                    googleVoiceFetchMessage = $"Loaded {list.Count} voices across {languages.Count} languages.";
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (!disposeCts.IsCancellationRequested && Volatile.Read(ref googleFetchGeneration) == generation)
+                {
+                    googleVoiceFetchMessage = "Failed: Voice list request timed out.";
+                }
+            }
+            catch (Exception ex)
+            {
+                if (Volatile.Read(ref googleFetchGeneration) == generation)
+                {
+                    googleVoiceFetchMessage = $"Failed: {TextSanitizer.SanitizeError(ex.Message, snapshot.ApiKey, snapshot.BearerToken)}";
+                }
+            }
+            finally
+            {
+                if (Volatile.Read(ref googleFetchGeneration) == generation)
+                {
+                    isFetchingGoogleVoices = false;
+                }
+            }
+        });
     }
 
     private static bool DrawAmazonPollyConfig(AmazonPollyTtsConfig cfg)
