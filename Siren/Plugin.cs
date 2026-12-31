@@ -5,6 +5,7 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using Siren.Audio;
 using Siren.Core.Audio;
+using Siren.Core.Config;
 using Siren.Core.Security;
 using Siren.Core.Tracking;
 using Siren.Core.Tts;
@@ -57,11 +58,12 @@ public sealed class Plugin : IDalamudPlugin
         httpClient = SafeHttpClientFactory.Create("Siren/0.1");
 
         var voicevoxProvider = new VoicevoxTtsProvider(httpClient);
+        var googleCloudProvider = new GoogleCloudTtsProvider(httpClient);
         ITtsProvider[] providers =
         [
             new OpenAiCompatibleTtsProvider(httpClient),
             voicevoxProvider,
-            new GoogleCloudTtsProvider(httpClient),
+            googleCloudProvider,
             new AmazonPollyTtsProvider(httpClient),
             new AzureSpeechTtsProvider(httpClient),
             new ElevenLabsTtsProvider(httpClient),
@@ -85,6 +87,7 @@ public sealed class Plugin : IDalamudPlugin
             orchestrator,
             audioPlayer,
             voicevoxProvider,
+            googleCloudProvider,
             QueueSpeak,
             () => lastStatus,
             msg => lastStatus = msg);
@@ -179,6 +182,11 @@ public sealed class Plugin : IDalamudPlugin
             try
             {
                 await orchestrator.SpeakAsync(bounded, settingsSnapshot, token).ConfigureAwait(false);
+                if (settingsSnapshot.ActiveProvider == TtsProviderType.GoogleCloud)
+                {
+                    configWindow.NotifyGoogleCloudAuthenticated();
+                }
+
                 lastStatus = $"Spoke: {bounded}";
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
