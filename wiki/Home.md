@@ -25,6 +25,7 @@ Welcome to the documentation for **Siren**, a modern, cross-platform **Dalamud A
 | Command | Action |
 | --- | --- |
 | `/siren` or `/sirentts` | Open the Siren settings window |
-| `/siren toggle` | Pause or resume cast tracking |
+| `/siren toggle` | Pause or resume all automatic TTS (casts, Cactbot bridge, IPC) |
+| `/siren casts` | Toggle enemy cast-bar callouts (switch TTS-service-only mode) |
 | `/siren stop` | Stop all active TTS playback |
 | `/siren speak <phrase>` | Speak a test phrase immediately |

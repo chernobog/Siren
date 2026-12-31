@@ -128,6 +128,17 @@ public sealed class CactbotIntegrationTests
     }
 
     [Fact]
+    public void SirenSettings_ClonePreservesAnnounceEnemyCasts()
+    {
+        var defaults = new SirenSettings();
+        Assert.True(defaults.AnnounceEnemyCasts);
+
+        var ttsOnly = new SirenSettings { AnnounceEnemyCasts = false };
+        Assert.False(ttsOnly.Clone().AnnounceEnemyCasts);
+        Assert.False(ttsOnly.WithoutSecrets().AnnounceEnemyCasts);
+    }
+
+    [Fact]
     public async Task CactbotBridgeServer_AuthenticatesSanitizesHandlesCorsAndEnforcesSecurityBoundaries()
     {
         var spoken = new List<string>();

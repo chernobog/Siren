@@ -23,7 +23,7 @@ Dalamud automatically checks the custom repository for new versions (or click **
 - **Callout formatting & dictionary rules:** Template tokens (`{interrupt}`, `{type}`, `{action}`, `{caster}`, `{target}`), tiered priority (`Action ID` → `Exact Name` → `Regex` with 50 ms timeout), and `ACT.UltraScouter` `TTSDictionary.*.txt` import.
 - **Duty & zone filters:** Mute tracking by duty category, High-End Duties only, per-zone territory mute, **Interruptible casts only**, and a 1-click **Apply Cactbot Duty Preset**.
 - **6 modern HTTP TTS engines:** OpenAI-Compatible (Kokoro-FastAPI, Speaches/Piper, LocalAI), VOICEVOX / AivisSpeech / SHAREVOX, Google Cloud TTS (with `/v1/voices` dropdowns, pricing hints, Gemini-TTS support, and monthly free-tier usage tracking), Amazon Polly (pure C# SigV4), Azure AI Speech, and ElevenLabs.
-- **Cactbot / IINACT integration:** Opt-in loopback-only (`127.0.0.1`) bridge with cross-platform 1-click `raidboss.js` installation, Cactbot-first priority & preemption, separation gap, and stale-cast dropping before synthesis.
+- **Cactbot / IINACT integration:** Opt-in loopback-only (`127.0.0.1`) bridge with cross-platform 1-click `raidboss.js` installation, optional **TTS-service-only mode** (disable enemy cast-bar callouts), Cactbot-first priority & preemption, separation gap, and stale-cast dropping before synthesis.
 - **Pure managed audio & caching:** `NAudio.WinMM` + `NLayer` WAV/MP3 playback (no Windows Media Foundation / ACM dependency), selectable output device, SHA-256 disk cache, and concurrent in-flight request deduplication. Optional lightweight cast-bar overlay is **OFF** by default.
 
 ## Documentation (Wiki)
@@ -41,7 +41,8 @@ Full setup guides, tuning options, and security details live in the **[Siren Wik
 ## Slash Commands & IPC
 
 - `/siren` or `/sirentts` — open settings window
-- `/siren toggle` — pause/resume cast tracking
+- `/siren toggle` — pause/resume all automatic TTS (casts, Cactbot bridge, IPC)
+- `/siren casts` — toggle enemy cast-bar callouts (TTS-service-only mode)
 - `/siren stop` — stop all active playback
 - `/siren speak <phrase>` — test TTS immediately
 - Dalamud IPC: `Siren.Speak` (`Action<string>`) and `Siren.Version` (`Func<int>`)

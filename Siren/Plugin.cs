@@ -88,12 +88,20 @@ public sealed class Plugin : IDalamudPlugin
 
         orchestrator = new TtsOrchestrator(providers, diskCache, audioPlayer, usageTracker);
 
-        cactbotBridge = new CactbotTtsBridgeServer(text => QueueSpeak(new SpeakRequest(text, SpeechPriority.High), "Cactbot"));
+        cactbotBridge = new CactbotTtsBridgeServer(text =>
+        {
+            if (!configuration.Settings.Enabled)
+            {
+                return;
+            }
+
+            QueueSpeak(new SpeakRequest(text, SpeechPriority.High), "Cactbot");
+        });
         ApplyCactbotBridgeConfig();
 
         ipc = new SirenIpc(
             PluginInterface,
-            () => configuration.Settings.EnableIpc,
+            () => configuration.Settings.Enabled && configuration.Settings.EnableIpc,
             new TokenBucketRateLimiter(capacity: 10, refillPerSecond: 5.0),
             text => QueueSpeak(new SpeakRequest(text, SpeechPriority.High)));
 
@@ -121,7 +129,7 @@ public sealed class Plugin : IDalamudPlugin
 
         var commandInfo = new CommandInfo(OnCommand)
         {
-            HelpMessage = "Open Siren settings. Subcommands: toggle, stop, speak <text>",
+            HelpMessage = "Open Siren settings. Subcommands: toggle, casts, stop, speak <text>",
         };
         CommandManager.AddHandler(PrimaryCommand, commandInfo);
         CommandManager.AddHandler(AliasCommand, commandInfo);
@@ -186,13 +194,14 @@ public sealed class Plugin : IDalamudPlugin
     private void OnFrameworkUpdate(IFramework framework)
     {
         var settings = configuration.Settings;
-        if (!settings.Enabled && !settings.OverlayEnabled)
+        var announceCasts = settings.Enabled && settings.AnnounceEnemyCasts;
+        if (!announceCasts && !settings.OverlayEnabled)
         {
             return;
         }
 
         var zone = castSource.GetCurrentZoneContext();
-        var zoneMuted = ZoneFilterEvaluator.IsCastTrackingMuted(zone, settings, out _);
+        var zoneMuted = !announceCasts || ZoneFilterEvaluator.IsCastTrackingMuted(zone, settings, out _);
         if (zoneMuted && !settings.OverlayEnabled)
         {
             return;
@@ -306,7 +315,24 @@ public sealed class Plugin : IDalamudPlugin
         {
             configuration.Settings.Enabled = !configuration.Settings.Enabled;
             SaveConfiguration();
-            lastStatus = configuration.Settings.Enabled ? "Enabled" : "Paused";
+            lastStatus = configuration.Settings.Enabled
+                ? (configuration.Settings.AnnounceEnemyCasts ? "Enabled" : "Enabled (TTS service only)")
+                : "Paused";
+            return;
+        }
+
+        if (trimmed.Equals("casts", StringComparison.OrdinalIgnoreCase))
+        {
+            configuration.Settings.AnnounceEnemyCasts = !configuration.Settings.AnnounceEnemyCasts;
+            if (!configuration.Settings.AnnounceEnemyCasts && !configuration.Settings.OverlayEnabled)
+            {
+                tracker.Reset();
+            }
+
+            SaveConfiguration();
+            lastStatus = configuration.Settings.AnnounceEnemyCasts
+                ? "Enemy cast-bar callouts enabled"
+                : "Enemy cast-bar callouts disabled (TTS service only)";
             return;
         }
 
