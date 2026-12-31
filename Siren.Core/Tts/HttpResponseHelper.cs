@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Siren.Core.Audio;
 using Siren.Core.Security;
 
@@ -22,7 +23,8 @@ public static class HttpResponseHelper
         if (!response.IsSuccessStatusCode)
         {
             var body = await ReadErrorSnippetAsync(response, ct).ConfigureAwait(false);
-            var detail = TextSanitizer.SanitizeError(body, secrets);
+            var readable = ExtractReadableErrorDetail(body);
+            var detail = TextSanitizer.SanitizeError(readable, secrets);
             var suffix = string.IsNullOrEmpty(detail) ? string.Empty : $": {detail}";
             throw new HttpRequestException(
                 $"{providerName} TTS request failed with HTTP {(int)response.StatusCode} ({response.ReasonPhrase}){suffix}",
@@ -65,7 +67,8 @@ public static class HttpResponseHelper
         if (!response.IsSuccessStatusCode)
         {
             var body = await ReadErrorSnippetAsync(response, ct).ConfigureAwait(false);
-            var detail = TextSanitizer.SanitizeError(body, secrets);
+            var readable = ExtractReadableErrorDetail(body);
+            var detail = TextSanitizer.SanitizeError(readable, secrets);
             var suffix = string.IsNullOrEmpty(detail) ? string.Empty : $": {detail}";
             throw new HttpRequestException(
                 $"{providerName} request failed with HTTP {(int)response.StatusCode} ({response.ReasonPhrase}){suffix}",
@@ -119,5 +122,90 @@ public static class HttpResponseHelper
         {
             return string.Empty;
         }
+    }
+
+    public static string ExtractReadableErrorDetail(string rawBody)
+    {
+        if (string.IsNullOrWhiteSpace(rawBody))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = rawBody.Trim();
+        if (!trimmed.StartsWith('{'))
+        {
+            return rawBody;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(trimmed);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return rawBody;
+            }
+
+            // Google Cloud / OpenAI: { "error": { "message": "..." } }
+            if (root.TryGetProperty("error", out var errorProp)
+                && errorProp.ValueKind == JsonValueKind.Object
+                && errorProp.TryGetProperty("message", out var errorMsgProp)
+                && errorMsgProp.ValueKind == JsonValueKind.String)
+            {
+                var msg = errorMsgProp.GetString();
+                if (!string.IsNullOrWhiteSpace(msg))
+                {
+                    return msg;
+                }
+            }
+
+            // ElevenLabs / FastAPI / Kokoro / VOICEVOX: { "detail": { "message": "..." } } or { "detail": "..." }
+            if (root.TryGetProperty("detail", out var detailProp))
+            {
+                if (detailProp.ValueKind == JsonValueKind.String)
+                {
+                    var msg = detailProp.GetString();
+                    if (!string.IsNullOrWhiteSpace(msg))
+                    {
+                        return msg;
+                    }
+                }
+                else if (detailProp.ValueKind == JsonValueKind.Object
+                         && detailProp.TryGetProperty("message", out var detailMsgProp)
+                         && detailMsgProp.ValueKind == JsonValueKind.String)
+                {
+                    var msg = detailMsgProp.GetString();
+                    if (!string.IsNullOrWhiteSpace(msg))
+                    {
+                        return msg;
+                    }
+                }
+            }
+
+            // Amazon Polly / generic APIs: { "message": "..." } or { "Message": "..." }
+            if (root.TryGetProperty("message", out var msgProp) && msgProp.ValueKind == JsonValueKind.String)
+            {
+                var msg = msgProp.GetString();
+                if (!string.IsNullOrWhiteSpace(msg))
+                {
+                    return msg;
+                }
+            }
+
+            if (root.TryGetProperty("Message", out var capMsgProp) && capMsgProp.ValueKind == JsonValueKind.String)
+            {
+                var msg = capMsgProp.GetString();
+                if (!string.IsNullOrWhiteSpace(msg))
+                {
+                    return msg;
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Not valid JSON (or truncated error body); fall back to raw text.
+        }
+
+        return rawBody;
     }
 }

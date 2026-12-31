@@ -357,6 +357,45 @@ public sealed class TtsProvidersTests : IDisposable
         Assert.Contains("[REDACTED]", ex.Message);
     }
 
+    [Fact]
+    public async Task ExtractReadableErrorDetail_ParsesProviderFormatsAndRedactsSecrets()
+    {
+        const string googleErrorJson = """
+            {
+              "error": {
+                "code": 400,
+                "message": "API key not valid. Please pass a valid API key. key=gcp-bad-key-123",
+                "status": "INVALID_ARGUMENT"
+              }
+            }
+            """;
+
+        using var client = new HttpClient(new StubHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+            {
+                Content = new StringContent(googleErrorJson, Encoding.UTF8, "application/json"),
+            })));
+
+        var googleProvider = new GoogleCloudTtsProvider(client);
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            googleProvider.SynthesizeAsync("Test", new SirenSettings
+            {
+                GoogleCloud = new GoogleCloudTtsConfig { ApiKey = "gcp-bad-key-123" },
+            }));
+
+        Assert.Contains("API key not valid. Please pass a valid API key.", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("{", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("gcp-bad-key-123", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("[REDACTED]", ex.Message, StringComparison.Ordinal);
+
+        Assert.Equal("Quota exceeded", HttpResponseHelper.ExtractReadableErrorDetail("{\"detail\":{\"message\":\"Quota exceeded\"}}"));
+        Assert.Equal("Voice missing", HttpResponseHelper.ExtractReadableErrorDetail("{\"detail\":\"Voice missing\"}"));
+        Assert.Equal("Polly failed", HttpResponseHelper.ExtractReadableErrorDetail("{\"message\":\"Polly failed\"}"));
+        Assert.Equal("Cap Polly failed", HttpResponseHelper.ExtractReadableErrorDetail("{\"Message\":\"Cap Polly failed\"}"));
+        Assert.Equal("plain text error", HttpResponseHelper.ExtractReadableErrorDetail("plain text error"));
+        Assert.Equal("{truncated", HttpResponseHelper.ExtractReadableErrorDetail("{truncated"));
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
         : HttpMessageHandler
     {

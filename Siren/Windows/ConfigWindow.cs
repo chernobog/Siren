@@ -110,10 +110,36 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         var status = getLastStatus();
-        if (!string.IsNullOrEmpty(status))
+        var cleanStatus = string.IsNullOrEmpty(status) ? string.Empty : TextSanitizer.SanitizeText(status);
+        var hasStatus = !string.IsNullOrEmpty(cleanStatus);
+
+        if (hasStatus)
         {
             ImGui.SameLine();
-            ImGui.TextDisabled($"| {TextSanitizer.SanitizeText(status)}");
+            if (ImGui.Button("Copy Status"))
+            {
+                ImGui.SetClipboardText(cleanStatus);
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Dismiss"))
+            {
+                setStatus(string.Empty);
+                hasStatus = false;
+            }
+        }
+
+        if (hasStatus)
+        {
+            var isError = cleanStatus.StartsWith("TTS error:", StringComparison.OrdinalIgnoreCase);
+            var textColor = isError
+                ? new Vector4(1.0f, 0.45f, 0.40f, 1.0f)
+                : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
+
+            using (ImRaii.PushColor(ImGuiCol.Text, textColor))
+            {
+                ImGui.TextWrapped(cleanStatus);
+            }
         }
 
         ImGui.Separator();
@@ -403,7 +429,14 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (!string.IsNullOrEmpty(importMessage))
         {
-            ImGui.TextDisabled(importMessage);
+            var isImportErr = importMessage.StartsWith("Import failed:", StringComparison.OrdinalIgnoreCase);
+            var color = isImportErr
+                ? new Vector4(1f, 0.45f, 0.40f, 1f)
+                : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
+            using (ImRaii.PushColor(ImGuiCol.Text, color))
+            {
+                ImGui.TextWrapped(importMessage);
+            }
         }
 
         ImGui.Separator();
@@ -445,7 +478,10 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (!string.IsNullOrEmpty(newRuleError))
         {
-            ImGui.TextColored(new Vector4(1f, 0.35f, 0.35f, 1f), newRuleError);
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1f, 0.35f, 0.35f, 1f)))
+            {
+                ImGui.TextWrapped(newRuleError);
+            }
         }
 
         ImGui.TextDisabled("Priority: Action ID -> Exact Name -> Regex");
@@ -726,7 +762,14 @@ public sealed class ConfigWindow : Window, IDisposable
         var fetchMsg = speakerFetchMessage;
         if (!string.IsNullOrEmpty(fetchMsg))
         {
-            ImGui.TextDisabled(fetchMsg);
+            var isFetchErr = fetchMsg.StartsWith("Failed:", StringComparison.OrdinalIgnoreCase);
+            var color = isFetchErr
+                ? new Vector4(1f, 0.45f, 0.40f, 1f)
+                : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
+            using (ImRaii.PushColor(ImGuiCol.Text, color))
+            {
+                ImGui.TextWrapped(fetchMsg);
+            }
         }
 
         var speakersSnapshot = voicevoxSpeakers;
