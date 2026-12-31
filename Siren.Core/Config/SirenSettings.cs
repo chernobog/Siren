@@ -104,6 +104,7 @@ public sealed class CactbotBridgeConfig
     public int Port { get; set; } = 47621;
     public string AuthToken { get; set; } = string.Empty;
     public string ExtraAllowedOrigin { get; set; } = string.Empty;
+    public string CustomUserDirectory { get; set; } = string.Empty;
     public bool PreemptCastCallouts { get; set; } = true;
     public int CastLeadDelayMilliseconds { get; set; } = 150;
     public bool SuppressCastCalloutsWhileCactbotActive { get; set; }
@@ -305,6 +306,7 @@ public sealed class SirenSettings
             Port = CactbotBridge.Port,
             AuthToken = CactbotBridge.AuthToken,
             ExtraAllowedOrigin = CactbotBridge.ExtraAllowedOrigin,
+            CustomUserDirectory = CactbotBridge.CustomUserDirectory,
             PreemptCastCallouts = CactbotBridge.PreemptCastCallouts,
             CastLeadDelayMilliseconds = CactbotBridge.CastLeadDelayMilliseconds,
             SuppressCastCalloutsWhileCactbotActive = CactbotBridge.SuppressCastCalloutsWhileCactbotActive,

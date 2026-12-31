@@ -34,6 +34,7 @@ public sealed class ConfigWindow : Window, IDisposable
     private static readonly string[] ElevenFormats = ["mp3_44100_128", "mp3_44100_192", "pcm_24000", "pcm_22050", "pcm_16000"];
 
     private readonly Configuration configuration;
+    private readonly string pluginConfigDir;
     private readonly Action saveConfig;
     private readonly CastTracker tracker;
     private readonly TtsOrchestrator orchestrator;
@@ -57,6 +58,8 @@ public sealed class ConfigWindow : Window, IDisposable
     private string importPath = string.Empty;
     private string importMessage = string.Empty;
     private string cactbotCopyMessage = string.Empty;
+    private CactbotScriptInstallStatus? cachedCactbotInstallStatus;
+    private bool cactbotActionIsError;
     private volatile string speakerFetchMessage = string.Empty;
     private volatile bool isFetchingSpeakers;
     private volatile IReadOnlyList<VoicevoxSpeakerInfo> voicevoxSpeakers = [];
@@ -82,6 +85,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
     public ConfigWindow(
         Configuration configuration,
+        string pluginConfigDir,
         Action saveConfig,
         CastTracker tracker,
         TtsOrchestrator orchestrator,
@@ -98,6 +102,7 @@ public sealed class ConfigWindow : Window, IDisposable
         : base("Siren Settings###SirenConfig")
     {
         this.configuration = configuration;
+        this.pluginConfigDir = pluginConfigDir;
         this.saveConfig = saveConfig;
         this.tracker = tracker;
         this.orchestrator = orchestrator;
@@ -1588,6 +1593,15 @@ public sealed class ConfigWindow : Window, IDisposable
         }
     }
 
+    private void RefreshCactbotInstallStatus(CactbotBridgeConfig cfg)
+    {
+        cachedCactbotInstallStatus = CactbotUserScriptInstaller.InspectInstallation(
+            pluginConfigDir,
+            cfg.Port,
+            cfg.AuthToken,
+            cfg.CustomUserDirectory);
+    }
+
     private void DrawCactbotTab(SirenSettings s)
     {
         var cfg = s.CactbotBridge;
@@ -1607,6 +1621,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
             saveConfig();
             applyCactbotBridge();
+            RefreshCactbotInstallStatus(cfg);
         }
 
         if (cactbotBridge.IsListening)
@@ -1634,6 +1649,7 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             cfg.Port = Math.Clamp(port, CactbotTtsBridgeServer.MinPort, CactbotTtsBridgeServer.MaxPort);
             changed = true;
+            RefreshCactbotInstallStatus(cfg);
         }
 
         ImGui.SameLine();
@@ -1641,6 +1657,8 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             saveConfig();
             applyCactbotBridge();
+            RefreshCactbotInstallStatus(cfg);
+            cactbotActionIsError = false;
             cactbotCopyMessage = cfg.Enabled && cactbotBridge.IsListening
                 ? $"Bridge restarted on 127.0.0.1:{cactbotBridge.BoundPort}."
                 : string.Empty;
@@ -1658,46 +1676,177 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextWrapped("Allowed by default: overlayplugin.github.io, quisquous.github.io, localhost / 127.0.0.1, and file:// overlays (Origin: null). Click Apply / Restart after changing port or origin.");
         }
 
-        var hasToken = !string.IsNullOrWhiteSpace(cfg.AuthToken);
-        using (ImRaii.Disabled(!hasToken))
+        ImGui.Separator();
+        ImGui.TextUnformatted("Automatic Cactbot Setup (raidboss.js)");
+
+        if (cachedCactbotInstallStatus is null)
         {
-            if (ImGui.Button("Copy raidboss.js Snippet"))
+            RefreshCactbotInstallStatus(cfg);
+        }
+
+        var installStatus = cachedCactbotInstallStatus!;
+        var statusColor = installStatus.State switch
+        {
+            CactbotScriptInstallState.InstalledUpToDate => new Vector4(0.38f, 0.88f, 0.56f, 1.0f),
+            CactbotScriptInstallState.InstalledOutOfDate or CactbotScriptInstallState.InstalledLegacyManual => new Vector4(0.95f, 0.78f, 0.30f, 1.0f),
+            CactbotScriptInstallState.InvalidTarget or CactbotScriptInstallState.Error => new Vector4(1.0f, 0.45f, 0.40f, 1.0f),
+            _ => ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled],
+        };
+
+        using (ImRaii.PushColor(ImGuiCol.Text, statusColor))
+        {
+            ImGui.TextWrapped(installStatus.Message);
+        }
+
+        if (!string.IsNullOrEmpty(installStatus.Resolution.HostPathHint))
+        {
+            ImGui.TextWrapped($"Host path: {installStatus.Resolution.HostPathHint}");
+            using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
             {
-                var snippet = CactbotTtsBridgeServer.BuildRaidbossUserScript(cfg.Port, cfg.AuthToken);
-                ImGui.SetClipboardText(snippet);
-                cactbotCopyMessage = "Copied raidboss.js snippet to clipboard (includes your private local token).";
+                ImGui.TextWrapped($"Wine path: {installStatus.Resolution.TargetFilePath}");
+            }
+        }
+        else if (!string.IsNullOrEmpty(installStatus.Resolution.TargetFilePath))
+        {
+            ImGui.TextWrapped($"Target file: {installStatus.Resolution.TargetFilePath}");
+        }
+
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+        {
+            ImGui.TextWrapped(installStatus.Resolution.SourceDescription);
+        }
+
+        var hasToken = !string.IsNullOrWhiteSpace(cfg.AuthToken);
+        var canInstall = hasToken && installStatus.State != CactbotScriptInstallState.InvalidTarget;
+        using (ImRaii.Disabled(!canInstall))
+        {
+            if (ImGui.Button("Install / Update raidboss.js"))
+            {
+                var result = CactbotUserScriptInstaller.InstallOrUpdate(
+                    pluginConfigDir,
+                    cfg.Port,
+                    cfg.AuthToken,
+                    cfg.CustomUserDirectory);
+                cachedCactbotInstallStatus = result.Status;
+                cactbotCopyMessage = result.Message;
+                cactbotActionIsError = !result.Success;
+                installStatus = result.Status;
             }
         }
 
+        var canRemove = installStatus.State is CactbotScriptInstallState.InstalledUpToDate or CactbotScriptInstallState.InstalledOutOfDate;
         ImGui.SameLine();
+        using (ImRaii.Disabled(!canRemove))
+        {
+            if (ImGui.Button("Remove from raidboss.js"))
+            {
+                var result = CactbotUserScriptInstaller.Uninstall(
+                    pluginConfigDir,
+                    cfg.Port,
+                    cfg.AuthToken,
+                    cfg.CustomUserDirectory);
+                cachedCactbotInstallStatus = result.Status;
+                cactbotCopyMessage = result.Message;
+                cactbotActionIsError = !result.Success;
+                installStatus = result.Status;
+            }
+        }
+
+        var pathToCopy = installStatus.Resolution.HostPathHint ?? installStatus.Resolution.TargetFilePath;
+        ImGui.SameLine();
+        using (ImRaii.Disabled(string.IsNullOrEmpty(pathToCopy)))
+        {
+            if (ImGui.Button("Copy Path##CactbotPath"))
+            {
+                ImGui.SetClipboardText(pathToCopy!);
+                cactbotActionIsError = false;
+                cactbotCopyMessage = "Copied raidboss.js path to clipboard.";
+            }
+        }
+
         if (ImGui.Button("Regenerate Token"))
         {
             cfg.AuthToken = CactbotTtsBridgeServer.GenerateAuthToken();
             saveConfig();
             applyCactbotBridge();
-            cactbotCopyMessage = "Generated a new bridge token. Copy and update cactbot_user/raidboss.js.";
+            RefreshCactbotInstallStatus(cfg);
+            cactbotActionIsError = false;
+            cactbotCopyMessage = cachedCactbotInstallStatus?.State == CactbotScriptInstallState.InstalledOutOfDate
+                ? "Generated a new bridge token. Click 'Install / Update raidboss.js' to update it."
+                : "Generated a new bridge token.";
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Refresh##CactbotInstall"))
+        {
+            RefreshCactbotInstallStatus(cfg);
         }
 
         if (!string.IsNullOrEmpty(cactbotCopyMessage))
         {
-            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(0.38f, 0.88f, 0.56f, 1.0f)))
+            var msgColor = cactbotActionIsError
+                ? new Vector4(1.0f, 0.45f, 0.40f, 1.0f)
+                : new Vector4(0.38f, 0.88f, 0.56f, 1.0f);
+            using (ImRaii.PushColor(ImGuiCol.Text, msgColor))
             {
                 ImGui.TextWrapped(cactbotCopyMessage);
             }
         }
 
-        var preview = CactbotTtsBridgeServer.BuildRedactedScriptPreview(cfg.Port);
-        var previewBytes = Encoding.UTF8.GetBytes(preview + "\0");
-        ImGui.TextDisabled("Preview (token hidden; stored encrypted in siren.secrets.json):");
-        ImGui.InputTextMultiline("##CactbotSnippetPreview", previewBytes, new Vector2(-1, 155), ImGuiInputTextFlags.ReadOnly);
+        var customDir = cfg.CustomUserDirectory;
+        if (ImGui.InputText("Custom cactbot_user folder (optional)##CactbotCustomDir", ref customDir, 512))
+        {
+            cfg.CustomUserDirectory = customDir.Trim();
+            changed = true;
+        }
+
+        if (ImGui.IsItemDeactivatedAfterEdit())
+        {
+            RefreshCactbotInstallStatus(cfg);
+        }
+
+        if (!string.IsNullOrEmpty(cfg.CustomUserDirectory))
+        {
+            ImGui.SameLine();
+            if (ImGui.Button("Reset##CactbotCustomDir"))
+            {
+                cfg.CustomUserDirectory = string.Empty;
+                changed = true;
+                RefreshCactbotInstallStatus(cfg);
+            }
+        }
+
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+        {
+            ImGui.TextWrapped("Leave blank to auto-detect IINACT's cactbot_user folder (accepts Windows, Wine, or Unix /... paths).");
+        }
+
+        if (ImGui.CollapsingHeader("Manual Copy & Script Preview"))
+        {
+            using (ImRaii.Disabled(!hasToken))
+            {
+                if (ImGui.Button("Copy raidboss.js Snippet"))
+                {
+                    var snippet = CactbotTtsBridgeServer.BuildRaidbossUserScript(cfg.Port, cfg.AuthToken);
+                    ImGui.SetClipboardText(snippet);
+                    cactbotActionIsError = false;
+                    cactbotCopyMessage = "Copied raidboss.js snippet to clipboard (includes your private local token).";
+                }
+            }
+
+            var preview = CactbotTtsBridgeServer.BuildRedactedScriptPreview(cfg.Port);
+            var previewBytes = Encoding.UTF8.GetBytes(preview + "\0");
+            ImGui.TextDisabled("Preview (token hidden; stored encrypted in siren.secrets.json):");
+            ImGui.InputTextMultiline("##CactbotSnippetPreview", previewBytes, new Vector2(-1, 155), ImGuiInputTextFlags.ReadOnly);
+        }
 
         ImGui.Spacing();
         ImGui.TextUnformatted("Setup Checklist");
         using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
         {
-            ImGui.TextWrapped("1. Save the copied snippet to: <IINACT config dir>\\cactbot_user\\raidboss.js (append if you already have a raidboss.js).");
+            ImGui.TextWrapped("1. Click 'Install / Update raidboss.js' above (auto-detects IINACT's cactbot_user folder on Windows, Linux, and macOS).");
             ImGui.TextWrapped("2. Keep 'Force Google TTS' UNCHECKED in IINACT's Text to Speech tab so returning '' silences IINACT's built-in TTS.");
-            ImGui.TextWrapped("3. Set Cactbot Raidboss 'Default alert output' to 'Text and TTS' or 'TTS Only', then reload your overlay.");
+            ImGui.TextWrapped("3. Set Cactbot Raidboss 'Default alert output' to 'Text and TTS' or 'TTS Only', then reload your Cactbot overlay.");
             ImGui.TextWrapped("4. When this bridge is enabled, Siren automatically serializes speech and prioritizes Cactbot callouts over enemy cast-bar callouts.");
         }
 
@@ -1727,7 +1876,7 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         var minRemainSec = s.MinRemainingCastSecondsToSpeak;
-        if (ImGui.SliderFloat("Drop delayed cast callout if less than (seconds) remain##CactbotMinRemain", ref minRemainSec, 0.0f, 5.0f, "%.2fs"))
+        if (ImGui.SliderFloat("Min remaining cast time to speak (s)##CactbotMinRemain", ref minRemainSec, 0.0f, 5.0f, "%.2fs"))
         {
             s.MinRemainingCastSecondsToSpeak = minRemainSec;
             changed = true;
@@ -1754,6 +1903,7 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             ZoneFilterEvaluator.ApplyCactbotDutyPreset(s);
             changed = true;
+            cactbotActionIsError = false;
             cactbotCopyMessage = "Muted Siren enemy-cast callouts in Trials, Raids, and Ultimates (Open World & Dungeons stay active).";
         }
 
