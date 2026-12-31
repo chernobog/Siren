@@ -14,8 +14,24 @@ public sealed record GoogleCloudVoiceInfo(
     string SsmlGender,
     int NaturalSampleRateHertz);
 
+public sealed record GoogleCloudVoicePricingInfo(
+    string Family,
+    bool HasFreeTier,
+    string ShortBadge,
+    string Summary);
+
 public sealed class GoogleCloudTtsProvider : ITtsProvider
 {
+    public const string DefaultGeminiModelName = "gemini-2.5-flash-tts";
+    public const int MaxStylePromptLength = 1000;
+    public static readonly IReadOnlyList<string> GeminiTtsModels =
+    [
+        "gemini-2.5-flash-tts",
+        "gemini-2.5-pro-tts",
+        "gemini-3.1-flash-tts-preview",
+        "gemini-2.5-flash-lite-preview-tts",
+    ];
+
     private static readonly Uri SynthesizeEndpoint = new("https://texttospeech.googleapis.com/v1/text:synthesize");
     private static readonly Uri VoicesEndpoint = new("https://texttospeech.googleapis.com/v1/voices");
     private const int MaxVoicesJsonResponseBytes = 4 * 1024 * 1024;
@@ -29,17 +45,149 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
 
     public TtsProviderType Type => TtsProviderType.GoogleCloud;
 
+    public static bool RequiresModelName(string? voiceName)
+    {
+        var trimmed = voiceName?.Trim();
+        // Locale-prefixed Cloud TTS voices contain '-' (e.g. en-US-Neural2-F); bare Gemini-TTS speaker names do not (e.g. Erinome).
+        return !string.IsNullOrEmpty(trimmed) && !trimmed.Contains('-', StringComparison.Ordinal);
+    }
+
+    public static GoogleCloudVoicePricingInfo GetPricingInfo(string? voiceName, string? geminiModelName = null)
+    {
+        if (RequiresModelName(voiceName))
+        {
+            var effectiveModel = string.IsNullOrWhiteSpace(geminiModelName)
+                ? DefaultGeminiModelName
+                : geminiModelName.Trim();
+
+            var summary = effectiveModel.ToLowerInvariant() switch
+            {
+                "gemini-2.5-flash-tts" or "gemini-2.5-flash-lite-preview-tts" =>
+                    $"Gemini-TTS ({effectiveModel}): No free tier. US$0.50 / 1M text tokens in + US$10.00 / 1M audio tokens out (~US$0.015/min at 25 tok/s).",
+                "gemini-2.5-pro-tts" or "gemini-3.1-flash-tts-preview" =>
+                    $"Gemini-TTS ({effectiveModel}): No free tier. US$1.00 / 1M text tokens in + US$20.00 / 1M audio tokens out (~US$0.030/min at 25 tok/s).",
+                _ =>
+                    $"Gemini-TTS ({effectiveModel}): Token-billed, no free tier (verify current rates on cloud.google.com/text-to-speech/pricing).",
+            };
+
+            return new GoogleCloudVoicePricingInfo(
+                "Gemini-TTS",
+                false,
+                "Gemini-TTS | Paid/token (no free tier)",
+                summary);
+        }
+
+        var name = voiceName?.Trim() ?? string.Empty;
+        if (name.Contains("-Standard-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new("Standard", true, "Standard | $4/1M (4M free)", "Standard: Free up to 4M chars/mo, then US$4 / 1M chars.");
+        }
+
+        if (name.Contains("-Wavenet-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new("WaveNet", true, "WaveNet | $4/1M (4M free)", "WaveNet: Free up to 4M chars/mo, then US$4 / 1M chars.");
+        }
+
+        if (name.Contains("-Neural2-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new("Neural2", true, "Neural2 | $16/1M (1M free)", "Neural2: Free up to 1M chars/mo, then US$16 / 1M chars.");
+        }
+
+        if (name.Contains("-Polyglot-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new("Polyglot", true, "Polyglot | $16/1M (1M free)", "Polyglot (Preview): Free up to 1M chars/mo, then US$16 / 1M chars.");
+        }
+
+        if (name.Contains("-Chirp3-HD-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new("Chirp 3: HD", true, "Chirp 3 HD | $30/1M (1M free)", "Chirp 3: HD: Free up to 1M chars/mo, then US$30 / 1M chars.");
+        }
+
+        if (name.Contains("-Chirp-HD-", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("-Journey-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new("Chirp HD", true, "Chirp HD | $30/1M (1M free)", "Chirp HD / Journey: Free up to 1M chars/mo, then US$30 / 1M chars.");
+        }
+
+        if (name.Contains("-Studio-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new("Studio", true, "Studio | $160/1M (1M free)", "Studio: Free up to 1M chars/mo, then US$160 / 1M chars.");
+        }
+
+        if (name.Contains("-News-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new(
+                "News",
+                true,
+                "News | ~$16/1M (check GCP)",
+                "News (legacy): Typically Neural2 tier (1M free/mo, US$16 / 1M chars) - verify on cloud.google.com/text-to-speech/pricing.");
+        }
+
+        if (name.Contains("-Casual-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new(
+                "Casual",
+                true,
+                "Casual | Check GCP pricing",
+                "Casual: Check current rate on cloud.google.com/text-to-speech/pricing.");
+        }
+
+        return new(
+            "Other",
+            false,
+            "Check GCP pricing",
+            "Pricing varies by voice tier - verify on cloud.google.com/text-to-speech/pricing.");
+    }
+
+    public static string FormatGeminiModelOption(string modelName)
+    {
+        var trimmed = modelName?.Trim() ?? string.Empty;
+        return trimmed.ToLowerInvariant() switch
+        {
+            "gemini-2.5-flash-tts" => "gemini-2.5-flash-tts (GA - $0.50/1M in, $10/1M audio out)",
+            "gemini-2.5-pro-tts" => "gemini-2.5-pro-tts (GA - $1.00/1M in, $20/1M audio out)",
+            "gemini-3.1-flash-tts-preview" => "gemini-3.1-flash-tts-preview (Preview - $1.00/1M in, $20/1M audio out)",
+            "gemini-2.5-flash-lite-preview-tts" => "gemini-2.5-flash-lite-preview-tts (Preview - $0.50/1M in, $10/1M audio out)",
+            _ => trimmed,
+        };
+    }
+
+    public static string? FindFreeTierEquivalentVoice(
+        IReadOnlyList<GoogleCloudVoiceInfo> voices,
+        string? languageCode,
+        string? geminiVoiceName)
+    {
+        ArgumentNullException.ThrowIfNull(voices);
+        if (!RequiresModelName(geminiVoiceName))
+        {
+            return null;
+        }
+
+        var suffix = $"-Chirp3-HD-{geminiVoiceName!.Trim()}";
+        var matching = FilterVoicesByLanguage(voices, languageCode);
+        return matching.FirstOrDefault(v => v.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))?.Name;
+    }
+
     public string GetCacheKey(SirenSettings settings)
     {
         var cfg = settings.GoogleCloud;
         var encoding = NormalizeEncoding(cfg.AudioEncoding);
-        return string.Join(
-            '|',
+        var parts = new List<string>(7)
+        {
             cfg.LanguageCode.Trim(),
             cfg.VoiceName.Trim(),
             encoding,
             cfg.SpeakingRate.ToString("0.###", CultureInfo.InvariantCulture),
-            cfg.Pitch.ToString("0.###", CultureInfo.InvariantCulture));
+            cfg.Pitch.ToString("0.###", CultureInfo.InvariantCulture),
+        };
+
+        if (RequiresModelName(cfg.VoiceName))
+        {
+            parts.Add(string.IsNullOrWhiteSpace(cfg.ModelName) ? DefaultGeminiModelName : cfg.ModelName.Trim());
+            parts.Add(NormalizeStylePrompt(cfg.StylePrompt));
+        }
+
+        return string.Join('|', parts);
     }
 
     public async Task<IReadOnlyList<GoogleCloudVoiceInfo>> FetchVoicesAsync(
@@ -124,7 +272,13 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
             result.Add(new GoogleCloudVoiceInfo(name, languageCodes, ssmlGender, sampleRate));
         }
 
-        result.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+        result.Sort((a, b) =>
+        {
+            var geminiOrder = RequiresModelName(a.Name).CompareTo(RequiresModelName(b.Name));
+            return geminiOrder != 0
+                ? geminiOrder
+                : StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+        });
         return result;
     }
 
@@ -153,7 +307,8 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
     public static IReadOnlyList<GoogleCloudVoiceInfo> FilterVoicesByLanguage(
         IReadOnlyList<GoogleCloudVoiceInfo> voices,
         string? languageCode,
-        string? searchFilter = null)
+        string? searchFilter = null,
+        bool freeTierOnly = false)
     {
         ArgumentNullException.ThrowIfNull(voices);
 
@@ -163,6 +318,11 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
 
         foreach (var voice in voices)
         {
+            if (freeTierOnly && !GetPricingInfo(voice.Name).HasFreeTier)
+            {
+                continue;
+            }
+
             if (!string.IsNullOrEmpty(lang)
                 && !voice.LanguageCodes.Any(code => string.Equals(code.Trim(), lang, StringComparison.OrdinalIgnoreCase)))
             {
@@ -210,7 +370,10 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
             _ => string.Empty,
         };
 
-        return string.IsNullOrEmpty(genderLabel) ? voice.Name : $"{voice.Name} ({genderLabel})";
+        var pricing = GetPricingInfo(voice.Name);
+        return string.IsNullOrEmpty(genderLabel)
+            ? $"{voice.Name} - {pricing.ShortBadge}"
+            : $"{voice.Name} ({genderLabel}) - {pricing.ShortBadge}";
     }
 
     public async Task<AudioPayload> SynthesizeAsync(
@@ -226,6 +389,10 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
 
         var cfg = settings.GoogleCloud;
         var encoding = NormalizeEncoding(cfg.AudioEncoding);
+        var input = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["text"] = text,
+        };
         var voice = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["languageCode"] = cfg.LanguageCode.Trim(),
@@ -235,9 +402,20 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
         if (!string.IsNullOrEmpty(trimmedName))
         {
             voice["name"] = trimmedName;
+            if (RequiresModelName(trimmedName))
+            {
+                var rawModel = string.IsNullOrWhiteSpace(cfg.ModelName) ? DefaultGeminiModelName : cfg.ModelName;
+                voice["modelName"] = ValidateModelName(rawModel);
+
+                var prompt = NormalizeStylePrompt(cfg.StylePrompt);
+                if (!string.IsNullOrEmpty(prompt))
+                {
+                    input["prompt"] = prompt;
+                }
+            }
         }
 
-        // Omit default speakingRate/pitch so Chirp 3 HD, Journey, and Studio voices do not reject neutral values with HTTP 400.
+        // Omit default speakingRate/pitch so Chirp 3 HD, Journey, Studio, and Gemini voices do not reject neutral values with HTTP 400.
         var audioConfig = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["audioEncoding"] = encoding,
@@ -257,7 +435,7 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
 
         var bodyJson = JsonSerializer.Serialize(new
         {
-            input = new { text },
+            input,
             voice,
             audioConfig,
         });
@@ -312,6 +490,40 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
 
         var format = encoding == "MP3" ? AudioContainerFormat.Mp3 : AudioContainerFormat.Wav;
         return new AudioPayload(bytes, format);
+    }
+
+    private static string ValidateModelName(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ArgumentException("Google Cloud Gemini TTS model name must not be empty.", nameof(value));
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Length > 128)
+        {
+            throw new ArgumentException("Google Cloud Gemini TTS model name exceeds maximum length of 128 characters.", nameof(value));
+        }
+
+        foreach (var ch in trimmed)
+        {
+            var ok = (ch is >= 'a' and <= 'z')
+                     || (ch is >= 'A' and <= 'Z')
+                     || (ch is >= '0' and <= '9')
+                     || ch is '-' or '_' or '.';
+            if (!ok)
+            {
+                throw new ArgumentException("Google Cloud Gemini TTS model name contains disallowed characters.", nameof(value));
+            }
+        }
+
+        return trimmed;
+    }
+
+    private static string NormalizeStylePrompt(string? prompt)
+    {
+        var sanitized = TextSanitizer.SanitizeText(prompt).Trim();
+        return sanitized.Length > MaxStylePromptLength ? sanitized[..MaxStylePromptLength] : sanitized;
     }
 
     private static void ApplyAuthentication(HttpRequestMessage request, GoogleCloudTtsConfig cfg)

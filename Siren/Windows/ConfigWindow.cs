@@ -62,9 +62,11 @@ public sealed class ConfigWindow : Window, IDisposable
     private int googleFetchGeneration;
     private string googleVoiceFilter = string.Empty;
     private bool googleManualVoiceEntry;
+    private bool googleFreeTierOnly;
     private IReadOnlyList<GoogleCloudVoiceInfo>? cachedGoogleVoicesRef;
     private string? cachedGoogleLang;
     private string? cachedGoogleFilter;
+    private bool cachedGoogleFreeTierOnly;
     private IReadOnlyList<GoogleCloudVoiceInfo> cachedFilteredGoogleVoices = [];
     private int newRuleMatchKind = (int)DictionaryMatchKind.ExactName;
     private string newRulePattern = string.Empty;
@@ -942,6 +944,8 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             ImGui.SameLine();
             ImGui.Checkbox("Manual entry##GoogleManual", ref googleManualVoiceEntry);
+            ImGui.SameLine();
+            ImGui.Checkbox("Free-tier only##GoogleFreeOnly", ref googleFreeTierOnly);
         }
 
         if (!string.IsNullOrEmpty(fetchMsg))
@@ -1009,15 +1013,18 @@ public sealed class ConfigWindow : Window, IDisposable
 
             if (!ReferenceEquals(cachedGoogleVoicesRef, voicesSnapshot)
                 || !string.Equals(cachedGoogleLang, cfg.LanguageCode, StringComparison.Ordinal)
-                || !string.Equals(cachedGoogleFilter, googleVoiceFilter, StringComparison.Ordinal))
+                || !string.Equals(cachedGoogleFilter, googleVoiceFilter, StringComparison.Ordinal)
+                || cachedGoogleFreeTierOnly != googleFreeTierOnly)
             {
                 cachedGoogleVoicesRef = voicesSnapshot;
                 cachedGoogleLang = cfg.LanguageCode;
                 cachedGoogleFilter = googleVoiceFilter;
+                cachedGoogleFreeTierOnly = googleFreeTierOnly;
                 cachedFilteredGoogleVoices = GoogleCloudTtsProvider.FilterVoicesByLanguage(
                     voicesSnapshot,
                     cfg.LanguageCode,
-                    googleVoiceFilter);
+                    googleVoiceFilter,
+                    googleFreeTierOnly);
             }
 
             var matchedVoice = voicesSnapshot.FirstOrDefault(v =>
@@ -1070,6 +1077,72 @@ public sealed class ConfigWindow : Window, IDisposable
             if (ImGui.InputText("Voice Name", ref voice, 128)) { cfg.VoiceName = voice; changed = true; }
         }
 
+        var isGeminiVoice = GoogleCloudTtsProvider.RequiresModelName(cfg.VoiceName);
+        if (!string.IsNullOrWhiteSpace(cfg.VoiceName))
+        {
+            var pricing = GoogleCloudTtsProvider.GetPricingInfo(cfg.VoiceName, cfg.ModelName);
+            var pricingColor = !pricing.HasFreeTier || pricing.Family == "Studio"
+                ? new Vector4(1.0f, 0.82f, 0.40f, 1.0f)
+                : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
+            using (ImRaii.PushColor(ImGuiCol.Text, pricingColor))
+            {
+                ImGui.TextWrapped($"{pricing.Summary} (Ref. pricing; Google's voice API does not return live rates - verify on cloud.google.com/text-to-speech/pricing)");
+            }
+        }
+
+        if (isGeminiVoice)
+        {
+            var effectiveModel = string.IsNullOrWhiteSpace(cfg.ModelName)
+                ? GoogleCloudTtsProvider.DefaultGeminiModelName
+                : cfg.ModelName.Trim();
+            using (var modelCombo = ImRaii.Combo("Gemini Model", GoogleCloudTtsProvider.FormatGeminiModelOption(effectiveModel)))
+            {
+                if (modelCombo.Success)
+                {
+                    for (var i = 0; i < GoogleCloudTtsProvider.GeminiTtsModels.Count; i++)
+                    {
+                        var model = GoogleCloudTtsProvider.GeminiTtsModels[i];
+                        var isSelected = string.Equals(effectiveModel, model, StringComparison.OrdinalIgnoreCase);
+                        using (ImRaii.PushId(i))
+                        {
+                            if (ImGui.Selectable(GoogleCloudTtsProvider.FormatGeminiModelOption(model), isSelected))
+                            {
+                                cfg.ModelName = model;
+                                changed = true;
+                            }
+                        }
+
+                        if (isSelected)
+                        {
+                            ImGui.SetItemDefaultFocus();
+                        }
+                    }
+                }
+            }
+
+            var prompt = cfg.StylePrompt;
+            if (ImGui.InputText("Style Prompt (optional)##GooglePrompt", ref prompt, 256))
+            {
+                cfg.StylePrompt = prompt;
+                changed = true;
+            }
+
+            using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+            {
+                ImGui.TextWrapped("Gemini-TTS uses token billing (no free tier) and may require OAuth + roles/aiplatform.user if an API key is rejected.");
+            }
+
+            if (voicesSnapshot.Count > 0)
+            {
+                var freeEquiv = GoogleCloudTtsProvider.FindFreeTierEquivalentVoice(voicesSnapshot, cfg.LanguageCode, cfg.VoiceName);
+                if (freeEquiv is not null && ImGui.SmallButton($"Use {freeEquiv} instead (1M free/mo)"))
+                {
+                    cfg.VoiceName = freeEquiv;
+                    changed = true;
+                }
+            }
+        }
+
         var encIdx = string.Equals(cfg.AudioEncoding, "MP3", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         if (ImGui.Combo("Audio Encoding", ref encIdx, GoogleEncodings, GoogleEncodings.Length)) { cfg.AudioEncoding = GoogleEncodings[encIdx]; changed = true; }
         var rate = cfg.SpeakingRate;
@@ -1077,7 +1150,8 @@ public sealed class ConfigWindow : Window, IDisposable
         var pitch = cfg.Pitch;
         if (ImGui.SliderFloat("Pitch (semitones)", ref pitch, -20.0f, 20.0f, "%.1f")) { cfg.Pitch = pitch; changed = true; }
 
-        if ((cfg.VoiceName.Contains("Chirp", StringComparison.OrdinalIgnoreCase)
+        if ((isGeminiVoice
+             || cfg.VoiceName.Contains("Chirp", StringComparison.OrdinalIgnoreCase)
              || cfg.VoiceName.Contains("Journey", StringComparison.OrdinalIgnoreCase)
              || cfg.VoiceName.Contains("Studio", StringComparison.OrdinalIgnoreCase))
             && MathF.Abs(cfg.Pitch) >= 0.001f)

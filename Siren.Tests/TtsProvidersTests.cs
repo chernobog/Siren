@@ -402,6 +402,7 @@ public sealed class TtsProvidersTests : IDisposable
         const string voicesJson = """
             {
               "voices": [
+                { "languageCodes": ["en-US"], "name": "Erinome", "ssmlGender": "FEMALE", "naturalSampleRateHertz": 24000 },
                 { "languageCodes": ["ja-JP", "ja-jp"], "name": "ja-JP-Wavenet-A", "ssmlGender": "FEMALE", "naturalSampleRateHertz": 24000 },
                 { "languageCodes": ["en-US", "en-GB"], "name": "en-US-Standard-B", "ssmlGender": "MALE", "naturalSampleRateHertz": 24000 },
                 { "languageCodes": ["en-US"], "name": "en-US-Neural2-F", "ssmlGender": "FEMALE", "naturalSampleRateHertz": 24000 },
@@ -433,21 +434,26 @@ public sealed class TtsProvidersTests : IDisposable
         Assert.Equal(string.Empty, captured.RequestUri.Query);
         Assert.Equal("gcp-voices-key", captured.Headers.GetValues("X-Goog-Api-Key").Single());
 
-        Assert.Equal(5, voices.Count);
+        Assert.Equal(6, voices.Count);
         Assert.Equal("de-DE-Standard-A", voices[0].Name);
         Assert.Equal("en-US-Neural2-F", voices[1].Name);
         Assert.Equal("en-US-Standard-B", voices[2].Name);
         Assert.Equal("fr-FR-Chirp3-HD-Aoede", voices[3].Name);
         Assert.Equal("ja-JP-Wavenet-A", voices[4].Name);
+        Assert.Equal("Erinome", voices[5].Name);
         Assert.Single(voices[4].LanguageCodes);
 
         var languages = GoogleCloudTtsProvider.ExtractLanguageCodes(voices);
         Assert.Equal(["de-DE", "en-GB", "en-US", "fr-FR", "ja-JP"], languages);
 
         var enUsVoices = GoogleCloudTtsProvider.FilterVoicesByLanguage(voices, "en-US");
-        Assert.Equal(2, enUsVoices.Count);
+        Assert.Equal(3, enUsVoices.Count);
 
-        var filteredFemale = GoogleCloudTtsProvider.FilterVoicesByLanguage(voices, "en-US", "female");
+        var enUsFreeOnly = GoogleCloudTtsProvider.FilterVoicesByLanguage(voices, "en-US", freeTierOnly: true);
+        Assert.Equal(2, enUsFreeOnly.Count);
+        Assert.DoesNotContain(enUsFreeOnly, v => v.Name == "Erinome");
+
+        var filteredFemale = GoogleCloudTtsProvider.FilterVoicesByLanguage(voices, "en-US", "neural2");
         Assert.Single(filteredFemale);
         Assert.Equal("en-US-Neural2-F", filteredFemale[0].Name);
 
@@ -457,10 +463,188 @@ public sealed class TtsProvidersTests : IDisposable
         Assert.Equal("de-DE-Standard-A", GoogleCloudTtsProvider.SelectDefaultVoiceForLanguage(voices, "de-DE")?.Name);
         Assert.Null(GoogleCloudTtsProvider.SelectDefaultVoiceForLanguage(voices, "es-ES"));
 
-        Assert.Equal("en-US-Neural2-F (Female)", GoogleCloudTtsProvider.FormatVoiceDisplayLabel(voices[1]));
-        Assert.Equal("en-US-Standard-B (Male)", GoogleCloudTtsProvider.FormatVoiceDisplayLabel(voices[2]));
-        Assert.Equal("fr-FR-Chirp3-HD-Aoede (Neutral)", GoogleCloudTtsProvider.FormatVoiceDisplayLabel(voices[3]));
-        Assert.Equal("de-DE-Standard-A", GoogleCloudTtsProvider.FormatVoiceDisplayLabel(voices[0]));
+        Assert.Equal("en-US-Neural2-F (Female) - Neural2 | $16/1M (1M free)", GoogleCloudTtsProvider.FormatVoiceDisplayLabel(voices[1]));
+        Assert.Equal("en-US-Standard-B (Male) - Standard | $4/1M (4M free)", GoogleCloudTtsProvider.FormatVoiceDisplayLabel(voices[2]));
+        Assert.Equal("fr-FR-Chirp3-HD-Aoede (Neutral) - Chirp 3 HD | $30/1M (1M free)", GoogleCloudTtsProvider.FormatVoiceDisplayLabel(voices[3]));
+        Assert.Equal("de-DE-Standard-A - Standard | $4/1M (4M free)", GoogleCloudTtsProvider.FormatVoiceDisplayLabel(voices[0]));
+        Assert.Equal("Erinome (Female) - Gemini-TTS | Paid/token (no free tier)", GoogleCloudTtsProvider.FormatVoiceDisplayLabel(voices[5]));
+    }
+
+    [Fact]
+    public void GoogleCloudProviderPricing_ClassifiesAllTiersAndFindsChirpEquivalent()
+    {
+        Assert.Equal("Standard", GoogleCloudTtsProvider.GetPricingInfo("en-US-Standard-A").Family);
+        Assert.True(GoogleCloudTtsProvider.GetPricingInfo("en-US-Standard-A").HasFreeTier);
+        Assert.Equal("WaveNet", GoogleCloudTtsProvider.GetPricingInfo("en-US-Wavenet-D").Family);
+        Assert.Equal("Neural2", GoogleCloudTtsProvider.GetPricingInfo("en-US-Neural2-F").Family);
+        Assert.Equal("Polyglot", GoogleCloudTtsProvider.GetPricingInfo("en-US-Polyglot-1").Family);
+        Assert.Equal("Chirp 3: HD", GoogleCloudTtsProvider.GetPricingInfo("en-US-Chirp3-HD-Erinome").Family);
+        Assert.Equal("Chirp HD", GoogleCloudTtsProvider.GetPricingInfo("en-US-Chirp-HD-F").Family);
+        Assert.Equal("Chirp HD", GoogleCloudTtsProvider.GetPricingInfo("en-US-Journey-O").Family);
+        Assert.Equal("Studio", GoogleCloudTtsProvider.GetPricingInfo("en-US-Studio-O").Family);
+        Assert.Contains("$160", GoogleCloudTtsProvider.GetPricingInfo("en-US-Studio-O").ShortBadge, StringComparison.Ordinal);
+        Assert.Equal("News", GoogleCloudTtsProvider.GetPricingInfo("en-US-News-N").Family);
+        Assert.Equal("Casual", GoogleCloudTtsProvider.GetPricingInfo("en-US-Casual-K").Family);
+        Assert.Equal("Other", GoogleCloudTtsProvider.GetPricingInfo("en-US-Mystery-Z").Family);
+        Assert.False(GoogleCloudTtsProvider.GetPricingInfo("en-US-Mystery-Z").HasFreeTier);
+
+        var flash = GoogleCloudTtsProvider.GetPricingInfo("Erinome", "gemini-2.5-flash-tts");
+        Assert.Equal("Gemini-TTS", flash.Family);
+        Assert.False(flash.HasFreeTier);
+        Assert.Contains("$0.50", flash.Summary, StringComparison.Ordinal);
+        Assert.Contains("$10.00", flash.Summary, StringComparison.Ordinal);
+
+        var flashLite = GoogleCloudTtsProvider.GetPricingInfo("Erinome", "gemini-2.5-flash-lite-preview-tts");
+        Assert.Contains("$0.50", flashLite.Summary, StringComparison.Ordinal);
+
+        var pro = GoogleCloudTtsProvider.GetPricingInfo("Erinome", "gemini-2.5-pro-tts");
+        Assert.Contains("$1.00", pro.Summary, StringComparison.Ordinal);
+        Assert.Contains("$20.00", pro.Summary, StringComparison.Ordinal);
+
+        var flash31 = GoogleCloudTtsProvider.GetPricingInfo("Erinome", "gemini-3.1-flash-tts-preview");
+        Assert.Contains("$20.00", flash31.Summary, StringComparison.Ordinal);
+
+        var custom = GoogleCloudTtsProvider.GetPricingInfo("Erinome", "gemini-custom-tts");
+        Assert.Contains("Token-billed", custom.Summary, StringComparison.Ordinal);
+
+        IReadOnlyList<GoogleCloudVoiceInfo> voices =
+        [
+            new("en-US-Chirp3-HD-Erinome", ["en-US"], "FEMALE", 24000),
+            new("fr-FR-Chirp3-HD-Aoede", ["fr-FR"], "FEMALE", 24000),
+            new("Erinome", ["en-US"], "FEMALE", 24000),
+        ];
+
+        Assert.Equal("en-US-Chirp3-HD-Erinome", GoogleCloudTtsProvider.FindFreeTierEquivalentVoice(voices, "en-US", "Erinome"));
+        Assert.Null(GoogleCloudTtsProvider.FindFreeTierEquivalentVoice(voices, "de-DE", "Erinome"));
+        Assert.Null(GoogleCloudTtsProvider.FindFreeTierEquivalentVoice(voices, "en-US", "en-US-Neural2-F"));
+    }
+
+    [Fact]
+    public async Task GoogleCloudProviderSynthesize_SendsModelNameAndPromptOnlyForGeminiVoices()
+    {
+        var fakeWav = WavParser.WrapPcmAsWav(new byte[32], 24000, 1, 16);
+        var capturedBodies = new List<string>();
+
+        using var client = new HttpClient(new StubHandler(async (req, ct) =>
+        {
+            capturedBodies.Add(await req.Content!.ReadAsStringAsync(ct));
+            var json = JsonSerializer.Serialize(new { audioContent = Convert.ToBase64String(fakeWav) });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            };
+        }));
+
+        var provider = new GoogleCloudTtsProvider(client);
+
+        var geminiDefault = new SirenSettings
+        {
+            GoogleCloud = new GoogleCloudTtsConfig
+            {
+                ApiKey = "gcp-key",
+                LanguageCode = "en-US",
+                VoiceName = "Erinome",
+                ModelName = "   ",
+                StylePrompt = "   ",
+            },
+        };
+        await provider.SynthesizeAsync("Tank buster", geminiDefault);
+
+        var geminiCustom = new SirenSettings
+        {
+            GoogleCloud = new GoogleCloudTtsConfig
+            {
+                ApiKey = "gcp-key",
+                LanguageCode = "en-US",
+                VoiceName = "Erinome",
+                ModelName = "gemini-2.5-pro-tts",
+                StylePrompt = "Urgent callout",
+            },
+        };
+        await provider.SynthesizeAsync("Raidwide", geminiCustom);
+
+        var neural2 = new SirenSettings
+        {
+            GoogleCloud = new GoogleCloudTtsConfig
+            {
+                ApiKey = "gcp-key",
+                LanguageCode = "en-US",
+                VoiceName = "en-US-Neural2-F",
+                ModelName = "gemini-2.5-pro-tts",
+                StylePrompt = "Should not be sent",
+            },
+        };
+        await provider.SynthesizeAsync("Spread", neural2);
+
+        using var defaultDoc = JsonDocument.Parse(capturedBodies[0]);
+        Assert.Equal("gemini-2.5-flash-tts", defaultDoc.RootElement.GetProperty("voice").GetProperty("modelName").GetString());
+        Assert.False(defaultDoc.RootElement.GetProperty("input").TryGetProperty("prompt", out _));
+
+        using var customDoc = JsonDocument.Parse(capturedBodies[1]);
+        Assert.Equal("gemini-2.5-pro-tts", customDoc.RootElement.GetProperty("voice").GetProperty("modelName").GetString());
+        Assert.Equal("Urgent callout", customDoc.RootElement.GetProperty("input").GetProperty("prompt").GetString());
+
+        using var neuralDoc = JsonDocument.Parse(capturedBodies[2]);
+        Assert.False(neuralDoc.RootElement.GetProperty("voice").TryGetProperty("modelName", out _));
+        Assert.False(neuralDoc.RootElement.GetProperty("input").TryGetProperty("prompt", out _));
+
+        Assert.NotEqual(provider.GetCacheKey(geminiDefault), provider.GetCacheKey(geminiCustom));
+        Assert.Contains("gemini-2.5-pro-tts", provider.GetCacheKey(geminiCustom), StringComparison.Ordinal);
+        Assert.Contains("Urgent callout", provider.GetCacheKey(geminiCustom), StringComparison.Ordinal);
+        Assert.DoesNotContain("gemini-2.5-pro-tts", provider.GetCacheKey(neural2), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Adversarial_GoogleCloudGemini_ValidatesModelNameAndSanitizesStylePrompt()
+    {
+        var fakeWav = WavParser.WrapPcmAsWav(new byte[32], 24000, 1, 16);
+        string? capturedBody = null;
+
+        using var client = new HttpClient(new StubHandler(async (req, ct) =>
+        {
+            capturedBody = await req.Content!.ReadAsStringAsync(ct);
+            var json = JsonSerializer.Serialize(new { audioContent = Convert.ToBase64String(fakeWav) });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            };
+        }));
+
+        var provider = new GoogleCloudTtsProvider(client);
+
+        foreach (var badModel in new[] { "gemini\r\nX-Inject: 1", "gemini 2.5", "models/gemini-2.5-flash-tts", new string('a', 129) })
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                provider.SynthesizeAsync("Hi", new SirenSettings
+                {
+                    GoogleCloud = new GoogleCloudTtsConfig
+                    {
+                        ApiKey = "gcp-key",
+                        VoiceName = "Erinome",
+                        ModelName = badModel,
+                    },
+                }));
+        }
+
+        var longPrompt = "\u202E" + new string('p', GoogleCloudTtsProvider.MaxStylePromptLength + 50) + "\u0007";
+        await provider.SynthesizeAsync("Hi", new SirenSettings
+        {
+            GoogleCloud = new GoogleCloudTtsConfig
+            {
+                ApiKey = "gcp-key",
+                VoiceName = "Erinome",
+                ModelName = "gemini-2.5-flash-tts",
+                StylePrompt = longPrompt,
+            },
+        });
+
+        Assert.NotNull(capturedBody);
+        using var doc = JsonDocument.Parse(capturedBody);
+        var sentPrompt = doc.RootElement.GetProperty("input").GetProperty("prompt").GetString();
+        Assert.NotNull(sentPrompt);
+        Assert.Equal(GoogleCloudTtsProvider.MaxStylePromptLength, sentPrompt.Length);
+        Assert.DoesNotContain("\u202E", sentPrompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u0007", sentPrompt, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -56,6 +56,8 @@ public sealed class GoogleCloudTtsConfig
     public string BearerToken { get; set; } = string.Empty;
     public string LanguageCode { get; set; } = "en-US";
     public string VoiceName { get; set; } = "en-US-Neural2-F";
+    public string ModelName { get; set; } = "gemini-2.5-flash-tts";
+    public string StylePrompt { get; set; } = string.Empty;
     public string AudioEncoding { get; set; } = "LINEAR16";
     public float SpeakingRate { get; set; } = 1.0f;
     public float Pitch { get; set; } = 0.0f;
@@ -211,6 +213,8 @@ public sealed class SirenSettings
             BearerToken = GoogleCloud.BearerToken,
             LanguageCode = GoogleCloud.LanguageCode,
             VoiceName = GoogleCloud.VoiceName,
+            ModelName = GoogleCloud.ModelName,
+            StylePrompt = GoogleCloud.StylePrompt,
             AudioEncoding = GoogleCloud.AudioEncoding,
             SpeakingRate = GoogleCloud.SpeakingRate,
             Pitch = GoogleCloud.Pitch,
