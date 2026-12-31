@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Siren.Core.Audio;
 using Siren.Core.Config;
+using Siren.Core.Ipc;
 using Siren.Core.Models;
 using Siren.Core.Security;
 using Siren.Core.Tracking;
@@ -40,6 +41,9 @@ public sealed class ConfigWindow : Window, IDisposable
     private readonly VoicevoxTtsProvider voicevoxProvider;
     private readonly GoogleCloudTtsProvider googleCloudProvider;
     private readonly GoogleCloudUsageTracker googleUsageTracker;
+    private readonly CactbotTtsBridgeServer cactbotBridge;
+    private readonly Func<ZoneContext> getCurrentZone;
+    private readonly Action applyCactbotBridge;
     private readonly Action<string> speakCallback;
     private readonly Func<string?> getLastStatus;
     private readonly Action<string> setStatus;
@@ -52,6 +56,7 @@ public sealed class ConfigWindow : Window, IDisposable
     private string testText = "Tank buster incoming";
     private string importPath = string.Empty;
     private string importMessage = string.Empty;
+    private string cactbotCopyMessage = string.Empty;
     private volatile string speakerFetchMessage = string.Empty;
     private volatile bool isFetchingSpeakers;
     private volatile IReadOnlyList<VoicevoxSpeakerInfo> voicevoxSpeakers = [];
@@ -84,6 +89,9 @@ public sealed class ConfigWindow : Window, IDisposable
         VoicevoxTtsProvider voicevoxProvider,
         GoogleCloudTtsProvider googleCloudProvider,
         GoogleCloudUsageTracker googleUsageTracker,
+        CactbotTtsBridgeServer cactbotBridge,
+        Func<ZoneContext> getCurrentZone,
+        Action applyCactbotBridge,
         Action<string> speakCallback,
         Func<string?> getLastStatus,
         Action<string> setStatus)
@@ -97,6 +105,9 @@ public sealed class ConfigWindow : Window, IDisposable
         this.voicevoxProvider = voicevoxProvider;
         this.googleCloudProvider = googleCloudProvider;
         this.googleUsageTracker = googleUsageTracker;
+        this.cactbotBridge = cactbotBridge;
+        this.getCurrentZone = getCurrentZone;
+        this.applyCactbotBridge = applyCactbotBridge;
         this.speakCallback = speakCallback;
         this.getLastStatus = getLastStatus;
         this.setStatus = setStatus;
@@ -222,6 +233,14 @@ public sealed class ConfigWindow : Window, IDisposable
             }
         }
 
+        using (var cactbotTab = ImRaii.TabItem("Cactbot / IINACT"))
+        {
+            if (cactbotTab.Success)
+            {
+                DrawCactbotTab(s);
+            }
+        }
+
         using (var overlayTab = ImRaii.TabItem("Overlay"))
         {
             if (overlayTab.Success)
@@ -239,6 +258,13 @@ public sealed class ConfigWindow : Window, IDisposable
         if (ImGui.Checkbox("Announce only while in combat", ref combatOnly))
         {
             s.CombatOnly = combatOnly;
+            changed = true;
+        }
+
+        var interruptibleOnly = s.AnnounceInterruptibleOnly;
+        if (ImGui.Checkbox("Announce interruptible casts only", ref interruptibleOnly))
+        {
+            s.AnnounceInterruptibleOnly = interruptibleOnly;
             changed = true;
         }
 
@@ -310,6 +336,110 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             s.EnableIpc = enableIpc;
             changed = true;
+        }
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("Duty & Zone Filters");
+
+        var zone = getCurrentZone();
+        var isZoneMuted = ZoneFilterEvaluator.IsCastTrackingMuted(zone, s, out var muteReason);
+        var zoneLabel = zone.TerritoryId == 0
+            ? "Current zone: (not logged in / unknown)"
+            : $"Current zone: {TextSanitizer.SanitizeText(zone.ZoneName)} [{ZoneContext.GetCategoryLabel(zone.Category)}{(zone.IsHighEndDuty ? " - High-End" : string.Empty)}] (ID {zone.TerritoryId})";
+        ImGui.TextWrapped(isZoneMuted ? $"{zoneLabel} -- MUTED ({muteReason})" : zoneLabel);
+
+        if (zone.TerritoryId != 0)
+        {
+            var isThisZoneListed = s.MutedTerritoryIds.Contains(zone.TerritoryId);
+            if (ImGui.SmallButton(isThisZoneListed ? "Unmute Current Zone" : "Mute Current Zone"))
+            {
+                if (isThisZoneListed)
+                {
+                    s.MutedTerritoryIds.Remove(zone.TerritoryId);
+                }
+                else
+                {
+                    s.MutedTerritoryIds.Add(zone.TerritoryId);
+                }
+
+                changed = true;
+            }
+
+            ImGui.SameLine();
+        }
+
+        if (ImGui.SmallButton("Cactbot Preset (Mute Trials/Raids/Ultimates)"))
+        {
+            ZoneFilterEvaluator.ApplyCactbotDutyPreset(s);
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Clear Duty Filters"))
+        {
+            ZoneFilterEvaluator.ClearDutyFilters(s);
+            changed = true;
+        }
+
+        var muteHighEnd = s.MuteInHighEndDutiesOnly;
+        if (ImGui.Checkbox("Mute in High-End Duties (Extreme / Savage / Ultimate)", ref muteHighEnd))
+        {
+            s.MuteInHighEndDutiesOnly = muteHighEnd;
+            changed = true;
+        }
+
+        ImGui.TextUnformatted("Mute in:");
+        ImGui.SameLine();
+        var mOpen = s.MuteInOpenWorld;
+        if (ImGui.Checkbox("Open World", ref mOpen)) { s.MuteInOpenWorld = mOpen; changed = true; }
+        ImGui.SameLine();
+        var mDun = s.MuteInDungeons;
+        if (ImGui.Checkbox("Dungeons", ref mDun)) { s.MuteInDungeons = mDun; changed = true; }
+        ImGui.SameLine();
+        var mTri = s.MuteInTrials;
+        if (ImGui.Checkbox("Trials", ref mTri)) { s.MuteInTrials = mTri; changed = true; }
+        ImGui.SameLine();
+        var mRaid = s.MuteInRaids;
+        if (ImGui.Checkbox("Raids", ref mRaid)) { s.MuteInRaids = mRaid; changed = true; }
+
+        var mUlt = s.MuteInUltimates;
+        if (ImGui.Checkbox("Ultimates", ref mUlt)) { s.MuteInUltimates = mUlt; changed = true; }
+        ImGui.SameLine();
+        var mDeep = s.MuteInDeepAndVariantDungeons;
+        if (ImGui.Checkbox("Deep/Variant", ref mDeep)) { s.MuteInDeepAndVariantDungeons = mDeep; changed = true; }
+        ImGui.SameLine();
+        var mField = s.MuteInFieldOperations;
+        if (ImGui.Checkbox("Field Ops", ref mField)) { s.MuteInFieldOperations = mField; changed = true; }
+        ImGui.SameLine();
+        var mPvp = s.MuteInPvP;
+        if (ImGui.Checkbox("PvP", ref mPvp)) { s.MuteInPvP = mPvp; changed = true; }
+
+        if (s.MutedTerritoryIds.Count > 0)
+        {
+            using var tree = ImRaii.TreeNode($"Muted Zone IDs ({s.MutedTerritoryIds.Count})##MutedZones");
+            if (tree.Success)
+            {
+                uint? removeZoneId = null;
+                for (var i = 0; i < s.MutedTerritoryIds.Count; i++)
+                {
+                    var tid = s.MutedTerritoryIds[i];
+                    using (ImRaii.PushId(i))
+                    {
+                        ImGui.TextUnformatted($"Territory ID: {tid}");
+                        ImGui.SameLine();
+                        if (ImGui.SmallButton("X"))
+                        {
+                            removeZoneId = tid;
+                        }
+                    }
+                }
+
+                if (removeZoneId is uint toRemove)
+                {
+                    s.MutedTerritoryIds.Remove(toRemove);
+                    changed = true;
+                }
+            }
         }
 
         if (changed)
@@ -1444,6 +1574,152 @@ public sealed class ConfigWindow : Window, IDisposable
         if (ImGui.SliderFloat("Background opacity", ref opacity, 0.1f, 1.0f, "%.2f")) { s.OverlayOpacity = opacity; changed = true; }
         var maxBars = s.OverlayMaxBars;
         if (ImGui.SliderInt("Max simultaneous bars", ref maxBars, 1, 12)) { s.OverlayMaxBars = maxBars; changed = true; }
+
+        if (changed)
+        {
+            saveConfig();
+        }
+    }
+
+    private void DrawCactbotTab(SirenSettings s)
+    {
+        var cfg = s.CactbotBridge;
+        var changed = false;
+
+        ImGui.TextWrapped("Routes Cactbot Raidboss TTS (via Options.TransformTts) into Siren so Cactbot shares your configured TTS voice, volume/output device, speech queue, disk cache, and monthly usage estimate.");
+        ImGui.Spacing();
+
+        var bridgeEnabled = cfg.Enabled;
+        if (ImGui.Checkbox("Enable local Cactbot TTS bridge (127.0.0.1 only)", ref bridgeEnabled))
+        {
+            cfg.Enabled = bridgeEnabled;
+            if (bridgeEnabled && string.IsNullOrWhiteSpace(cfg.AuthToken))
+            {
+                cfg.AuthToken = CactbotTtsBridgeServer.GenerateAuthToken();
+            }
+
+            saveConfig();
+            applyCactbotBridge();
+        }
+
+        if (cactbotBridge.IsListening)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(0.38f, 0.88f, 0.56f, 1.0f)))
+            {
+                ImGui.TextWrapped($"Listening on 127.0.0.1:{cactbotBridge.BoundPort} (received {cactbotBridge.ReceivedCount} callouts)");
+            }
+        }
+        else if (!string.IsNullOrEmpty(cactbotBridge.LastError))
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1.0f, 0.45f, 0.40f, 1.0f)))
+            {
+                ImGui.TextWrapped($"Bridge error: {TextSanitizer.SanitizeText(cactbotBridge.LastError)}");
+            }
+        }
+        else
+        {
+            ImGui.TextDisabled("Bridge stopped.");
+        }
+
+        var port = cfg.Port;
+        ImGui.SetNextItemWidth(160);
+        if (ImGui.InputInt("Port (1024-65535)##CactbotPort", ref port))
+        {
+            cfg.Port = Math.Clamp(port, CactbotTtsBridgeServer.MinPort, CactbotTtsBridgeServer.MaxPort);
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Apply / Restart##CactbotBridge"))
+        {
+            saveConfig();
+            applyCactbotBridge();
+            cactbotCopyMessage = cfg.Enabled && cactbotBridge.IsListening
+                ? $"Bridge restarted on 127.0.0.1:{cactbotBridge.BoundPort}."
+                : string.Empty;
+        }
+
+        var extraOrigin = cfg.ExtraAllowedOrigin;
+        if (ImGui.InputText("Extra allowed origin (optional)##CactbotOrigin", ref extraOrigin, 256))
+        {
+            cfg.ExtraAllowedOrigin = extraOrigin.Trim();
+            changed = true;
+        }
+
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+        {
+            ImGui.TextWrapped("Allowed by default: overlayplugin.github.io, quisquous.github.io, localhost / 127.0.0.1, and file:// overlays (Origin: null). Click Apply / Restart after changing port or origin.");
+        }
+
+        var hasToken = !string.IsNullOrWhiteSpace(cfg.AuthToken);
+        using (ImRaii.Disabled(!hasToken))
+        {
+            if (ImGui.Button("Copy raidboss.js Snippet"))
+            {
+                var snippet = CactbotTtsBridgeServer.BuildRaidbossUserScript(cfg.Port, cfg.AuthToken);
+                ImGui.SetClipboardText(snippet);
+                cactbotCopyMessage = "Copied raidboss.js snippet to clipboard (includes your private local token).";
+            }
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Regenerate Token"))
+        {
+            cfg.AuthToken = CactbotTtsBridgeServer.GenerateAuthToken();
+            saveConfig();
+            applyCactbotBridge();
+            cactbotCopyMessage = "Generated a new bridge token. Copy and update cactbot_user/raidboss.js.";
+        }
+
+        if (!string.IsNullOrEmpty(cactbotCopyMessage))
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(0.38f, 0.88f, 0.56f, 1.0f)))
+            {
+                ImGui.TextWrapped(cactbotCopyMessage);
+            }
+        }
+
+        var preview = CactbotTtsBridgeServer.BuildRedactedScriptPreview(cfg.Port);
+        var previewBytes = Encoding.UTF8.GetBytes(preview + "\0");
+        ImGui.TextDisabled("Preview (token hidden; stored encrypted in siren.secrets.json):");
+        ImGui.InputTextMultiline("##CactbotSnippetPreview", previewBytes, new Vector2(-1, 155), ImGuiInputTextFlags.ReadOnly);
+
+        ImGui.Spacing();
+        ImGui.TextUnformatted("Setup Checklist");
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+        {
+            ImGui.TextWrapped("1. Save the copied snippet to: <IINACT config dir>\\cactbot_user\\raidboss.js (append if you already have a raidboss.js).");
+            ImGui.TextWrapped("2. Keep 'Force Google TTS' UNCHECKED in IINACT's Text to Speech tab so returning '' silences IINACT's built-in TTS.");
+            ImGui.TextWrapped("3. Set Cactbot Raidboss 'Default alert output' to 'Text and TTS' or 'TTS Only', then reload your overlay.");
+            ImGui.TextWrapped("4. Tip: Enable 'Queue speech sequentially' in Siren's TTS Engine tab so Cactbot and Siren callouts never talk over each other.");
+        }
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("Overlap Prevention");
+
+        var suppress = cfg.SuppressCastCalloutsWhileCactbotActive;
+        if (ImGui.Checkbox("Suppress Siren enemy-cast callouts right after Cactbot speaks", ref suppress))
+        {
+            cfg.SuppressCastCalloutsWhileCactbotActive = suppress;
+            changed = true;
+        }
+
+        if (cfg.SuppressCastCalloutsWhileCactbotActive)
+        {
+            var windowMs = cfg.CactbotSuppressWindowMilliseconds;
+            if (ImGui.SliderInt("Suppression window (ms)##CactbotSuppress", ref windowMs, 0, 15000))
+            {
+                cfg.CactbotSuppressWindowMilliseconds = windowMs;
+                changed = true;
+            }
+        }
+
+        if (ImGui.Button("Apply Cactbot Duty Preset (Mute Trials / Raids / Ultimates)"))
+        {
+            ZoneFilterEvaluator.ApplyCactbotDutyPreset(s);
+            changed = true;
+            cactbotCopyMessage = "Muted Siren enemy-cast callouts in Trials, Raids, and Ultimates (Open World & Dungeons stay active).";
+        }
 
         if (changed)
         {

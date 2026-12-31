@@ -1,10 +1,12 @@
 using Siren.Core.Config;
 using Siren.Core.Models;
+using Siren.Core.Security;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
 using ActionSheet = Lumina.Excel.Sheets.Action;
+using TerritoryTypeSheet = Lumina.Excel.Sheets.TerritoryType;
 
 namespace Siren.Game;
 
@@ -17,6 +19,8 @@ public sealed class DalamudCastSource
     private readonly IDataManager dataManager;
 
     private readonly Dictionary<uint, ActionMetadata> actionCache = [];
+    private uint cachedTerritoryId = uint.MaxValue;
+    private ZoneContext cachedZoneContext = ZoneContext.Unknown;
 
     public DalamudCastSource(
         IClientState clientState,
@@ -30,6 +34,67 @@ public sealed class DalamudCastSource
         this.targetManager = targetManager;
         this.objectTable = objectTable;
         this.dataManager = dataManager;
+    }
+
+    public ZoneContext GetCurrentZoneContext()
+    {
+        if (!clientState.IsLoggedIn)
+        {
+            return ZoneContext.Unknown;
+        }
+
+        uint territoryId = clientState.TerritoryType;
+        if (territoryId == 0)
+        {
+            return ZoneContext.Unknown;
+        }
+
+        if (territoryId == cachedTerritoryId)
+        {
+            return cachedZoneContext;
+        }
+
+        var zoneName = string.Empty;
+        uint contentTypeId = 0;
+        var isHighEnd = false;
+        var isPvp = false;
+
+        var sheet = dataManager.GetExcelSheet<TerritoryTypeSheet>();
+        if (sheet is not null && sheet.TryGetRow(territoryId, out var row))
+        {
+            isPvp = row.IsPvpZone;
+
+            var cfcRef = row.ContentFinderCondition;
+            if (cfcRef.RowId != 0 && cfcRef.ValueNullable is { } cfc)
+            {
+                contentTypeId = cfc.ContentType.RowId;
+                isHighEnd = cfc.HighEndDuty;
+                isPvp = isPvp || cfc.PvP;
+                zoneName = cfc.Name.ToString();
+            }
+
+            if (string.IsNullOrWhiteSpace(zoneName))
+            {
+                zoneName = row.PlaceName.ValueNullable?.Name.ToString() ?? string.Empty;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(zoneName))
+        {
+            zoneName = $"Zone #{territoryId}";
+        }
+
+        zoneName = TextSanitizer.SanitizeText(zoneName).Trim();
+        var context = new ZoneContext(
+            territoryId,
+            zoneName,
+            contentTypeId,
+            ZoneContext.ClassifyDutyCategory(contentTypeId, isPvp),
+            isHighEnd);
+
+        cachedTerritoryId = territoryId;
+        cachedZoneContext = context;
+        return context;
     }
 
     /// <summary>

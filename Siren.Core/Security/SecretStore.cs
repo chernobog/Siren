@@ -23,6 +23,7 @@ public sealed class SirenSecrets
     public string AmazonPollySessionToken { get; set; } = string.Empty;
     public string AzureSpeechSubscriptionKey { get; set; } = string.Empty;
     public string ElevenLabsApiKey { get; set; } = string.Empty;
+    public string CactbotBridgeAuthToken { get; set; } = string.Empty;
 
     public bool HasAnySecret() =>
         !string.IsNullOrEmpty(OpenAiApiKey)
@@ -32,7 +33,8 @@ public sealed class SirenSecrets
         || !string.IsNullOrEmpty(AmazonPollySecretAccessKey)
         || !string.IsNullOrEmpty(AmazonPollySessionToken)
         || !string.IsNullOrEmpty(AzureSpeechSubscriptionKey)
-        || !string.IsNullOrEmpty(ElevenLabsApiKey);
+        || !string.IsNullOrEmpty(ElevenLabsApiKey)
+        || !string.IsNullOrEmpty(CactbotBridgeAuthToken);
 
     public static SirenSecrets ExtractFrom(SirenSettings settings)
     {
@@ -47,6 +49,7 @@ public sealed class SirenSecrets
             AmazonPollySessionToken = settings.AmazonPolly.SessionToken,
             AzureSpeechSubscriptionKey = settings.AzureSpeech.SubscriptionKey,
             ElevenLabsApiKey = settings.ElevenLabs.ApiKey,
+            CactbotBridgeAuthToken = settings.CactbotBridge.AuthToken,
         };
     }
 
@@ -61,6 +64,7 @@ public sealed class SirenSecrets
         settings.AmazonPolly.SessionToken = AmazonPollySessionToken;
         settings.AzureSpeech.SubscriptionKey = AzureSpeechSubscriptionKey;
         settings.ElevenLabs.ApiKey = ElevenLabsApiKey;
+        settings.CactbotBridge.AuthToken = CactbotBridgeAuthToken;
     }
 }
 

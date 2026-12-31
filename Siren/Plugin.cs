@@ -6,6 +6,7 @@ using Dalamud.Plugin.Services;
 using Siren.Audio;
 using Siren.Core.Audio;
 using Siren.Core.Config;
+using Siren.Core.Ipc;
 using Siren.Core.Security;
 using Siren.Core.Tracking;
 using Siren.Core.Tts;
@@ -40,6 +41,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WaveOutAudioPlayer audioPlayer;
     private readonly GoogleCloudUsageTracker usageTracker;
     private readonly TtsOrchestrator orchestrator;
+    private readonly CactbotTtsBridgeServer cactbotBridge;
     private readonly SirenIpc ipc;
     private readonly CancellationTokenSource shutdownCts = new();
     private readonly WindowSystem windowSystem = new("Siren");
@@ -86,11 +88,14 @@ public sealed class Plugin : IDalamudPlugin
 
         orchestrator = new TtsOrchestrator(providers, diskCache, audioPlayer, usageTracker);
 
+        cactbotBridge = new CactbotTtsBridgeServer(text => QueueSpeak(text, "Cactbot"));
+        ApplyCactbotBridgeConfig();
+
         ipc = new SirenIpc(
             PluginInterface,
             () => configuration.Settings.EnableIpc,
             new TokenBucketRateLimiter(capacity: 10, refillPerSecond: 5.0),
-            QueueSpeak);
+            text => QueueSpeak(text));
 
         configWindow = new ConfigWindow(
             configuration,
@@ -101,7 +106,10 @@ public sealed class Plugin : IDalamudPlugin
             voicevoxProvider,
             googleCloudProvider,
             usageTracker,
-            QueueSpeak,
+            cactbotBridge,
+            castSource.GetCurrentZoneContext,
+            ApplyCactbotBridgeConfig,
+            text => QueueSpeak(text),
             () => lastStatus,
             msg => lastStatus = msg);
 
@@ -143,6 +151,7 @@ public sealed class Plugin : IDalamudPlugin
         windowSystem.RemoveAllWindows();
         configWindow.Dispose();
         overlayWindow.Dispose();
+        cactbotBridge.Dispose();
         orchestrator.Dispose();
         usageTracker.Dispose();
         audioPlayer.Dispose();
@@ -152,6 +161,27 @@ public sealed class Plugin : IDalamudPlugin
 
     private void SaveConfiguration() => configuration.Save(secretStore, Log);
 
+    private void ApplyCactbotBridgeConfig()
+    {
+        var cfg = configuration.Settings.CactbotBridge;
+        if (!cfg.Enabled)
+        {
+            cactbotBridge.Stop();
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(cfg.AuthToken))
+        {
+            cfg.AuthToken = CactbotTtsBridgeServer.GenerateAuthToken();
+            SaveConfiguration();
+        }
+
+        if (!cactbotBridge.Start(cfg.Port, cfg.AuthToken, cfg.ExtraAllowedOrigin))
+        {
+            Log.Warning("Cactbot TTS bridge failed to start: {Message}", TextSanitizer.SanitizeText(cactbotBridge.LastError));
+        }
+    }
+
     private void OnFrameworkUpdate(IFramework framework)
     {
         var settings = configuration.Settings;
@@ -160,8 +190,20 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
 
+        var zone = castSource.GetCurrentZoneContext();
+        var zoneMuted = ZoneFilterEvaluator.IsCastTrackingMuted(zone, settings, out _);
+        if (zoneMuted && !settings.OverlayEnabled)
+        {
+            return;
+        }
+
         var snapshots = castSource.CollectSnapshots(settings);
-        var events = tracker.Update(snapshots, settings, DateTimeOffset.UtcNow);
+        var events = tracker.Update(snapshots, settings, DateTimeOffset.UtcNow, cactbotBridge.LastMessageUtc);
+
+        if (zoneMuted)
+        {
+            return;
+        }
 
         foreach (var ev in events)
         {
@@ -179,7 +221,7 @@ public sealed class Plugin : IDalamudPlugin
         tracker.Reset();
     }
 
-    private void QueueSpeak(string text)
+    private void QueueSpeak(string text, string? sourceLabel = null)
     {
         var bounded = TextSanitizer.TruncateTtsText(text);
         if (string.IsNullOrEmpty(bounded))
@@ -201,7 +243,7 @@ public sealed class Plugin : IDalamudPlugin
                     configWindow.NotifyGoogleCloudAuthenticated();
                 }
 
-                lastStatus = $"Spoke: {bounded}";
+                lastStatus = sourceLabel is null ? $"Spoke: {bounded}" : $"{sourceLabel}: {bounded}";
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -218,7 +260,8 @@ public sealed class Plugin : IDalamudPlugin
                     settingsSnapshot.AmazonPolly.SecretAccessKey,
                     settingsSnapshot.AmazonPolly.SessionToken,
                     settingsSnapshot.AzureSpeech.SubscriptionKey,
-                    settingsSnapshot.ElevenLabs.ApiKey);
+                    settingsSnapshot.ElevenLabs.ApiKey,
+                    settingsSnapshot.CactbotBridge.AuthToken);
 
                 lastStatus = $"TTS error: {safeMessage}";
                 Log.Warning("TTS playback failed: {Message}", safeMessage);
