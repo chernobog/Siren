@@ -88,14 +88,14 @@ public sealed class Plugin : IDalamudPlugin
 
         orchestrator = new TtsOrchestrator(providers, diskCache, audioPlayer, usageTracker);
 
-        cactbotBridge = new CactbotTtsBridgeServer(text => QueueSpeak(text, "Cactbot"));
+        cactbotBridge = new CactbotTtsBridgeServer(text => QueueSpeak(new SpeakRequest(text, SpeechPriority.High), "Cactbot"));
         ApplyCactbotBridgeConfig();
 
         ipc = new SirenIpc(
             PluginInterface,
             () => configuration.Settings.EnableIpc,
             new TokenBucketRateLimiter(capacity: 10, refillPerSecond: 5.0),
-            text => QueueSpeak(text));
+            text => QueueSpeak(new SpeakRequest(text, SpeechPriority.High)));
 
         configWindow = new ConfigWindow(
             configuration,
@@ -109,7 +109,7 @@ public sealed class Plugin : IDalamudPlugin
             cactbotBridge,
             castSource.GetCurrentZoneContext,
             ApplyCactbotBridgeConfig,
-            text => QueueSpeak(text),
+            text => QueueSpeak(new SpeakRequest(text, SpeechPriority.High)),
             () => lastStatus,
             msg => lastStatus = msg);
 
@@ -212,7 +212,26 @@ public sealed class Plugin : IDalamudPlugin
                 continue;
             }
 
-            QueueSpeak(ev.FormattedText);
+            var minRemain = Math.Clamp(settings.MinRemainingCastSecondsToSpeak, 0f, 5.0f);
+            var remainingSec = Math.Max(0f, ev.Snapshot.TotalCastTime - ev.Snapshot.CurrentCastTime);
+            if (remainingSec < minRemain)
+            {
+                continue;
+            }
+
+            var expiresAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(remainingSec - minRemain);
+            var leadDelay = cactbotBridge.IsListening && settings.CactbotBridge.CastLeadDelayMilliseconds > 0
+                ? TimeSpan.FromMilliseconds(Math.Clamp(settings.CactbotBridge.CastLeadDelayMilliseconds, 0, 1000))
+                : TimeSpan.Zero;
+            var entityId = ev.Snapshot.EntityId;
+            var actionId = ev.Snapshot.ActionId;
+
+            QueueSpeak(new SpeakRequest(
+                ev.FormattedText,
+                SpeechPriority.Normal,
+                leadDelay,
+                expiresAt,
+                () => tracker.IsCastStillActive(entityId, actionId, minRemain)));
         }
     }
 
@@ -221,9 +240,9 @@ public sealed class Plugin : IDalamudPlugin
         tracker.Reset();
     }
 
-    private void QueueSpeak(string text, string? sourceLabel = null)
+    private void QueueSpeak(SpeakRequest request, string? sourceLabel = null)
     {
-        var bounded = TextSanitizer.TruncateTtsText(text);
+        var bounded = TextSanitizer.TruncateTtsText(request.Text);
         if (string.IsNullOrEmpty(bounded))
         {
             return;
@@ -232,18 +251,22 @@ public sealed class Plugin : IDalamudPlugin
         // Snapshot settings on caller thread so background synthesis never sees torn UI mutations.
         var settingsSnapshot = configuration.Settings.Clone();
         var token = shutdownCts.Token;
+        var boundedRequest = request with { Text = bounded };
 
         _ = Task.Run(async () =>
         {
             try
             {
-                await orchestrator.SpeakAsync(bounded, settingsSnapshot, token).ConfigureAwait(false);
-                if (settingsSnapshot.ActiveProvider == TtsProviderType.GoogleCloud)
+                var outcome = await orchestrator.SpeakAsync(boundedRequest, settingsSnapshot, token).ConfigureAwait(false);
+                if (outcome == SpeakOutcome.Played)
                 {
-                    configWindow.NotifyGoogleCloudAuthenticated();
-                }
+                    if (settingsSnapshot.ActiveProvider == TtsProviderType.GoogleCloud)
+                    {
+                        configWindow.NotifyGoogleCloudAuthenticated();
+                    }
 
-                lastStatus = sourceLabel is null ? $"Spoke: {bounded}" : $"{sourceLabel}: {bounded}";
+                    lastStatus = sourceLabel is null ? $"Spoke: {bounded}" : $"{sourceLabel}: {bounded}";
+                }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -298,7 +321,7 @@ public sealed class Plugin : IDalamudPlugin
             var phrase = TextSanitizer.TruncateTtsText(trimmed[6..]);
             if (!string.IsNullOrEmpty(phrase))
             {
-                QueueSpeak(phrase);
+                QueueSpeak(new SpeakRequest(phrase, SpeechPriority.High));
             }
 
             return;

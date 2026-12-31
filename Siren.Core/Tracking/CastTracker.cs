@@ -15,6 +15,7 @@ public sealed class CastTracker
     private readonly Dictionary<(uint EntityId, uint ActionId), DateTimeOffset> lastAnnounced = [];
     private readonly LinkedList<CastAnnouncementEvent> recentCasts = [];
     private readonly List<ActiveCastState> activeCasts = [];
+    private volatile ActiveCastState[] activeCastsSnapshot = [];
 
     public CastTracker(CalloutFormatter? formatter = null)
     {
@@ -25,11 +26,27 @@ public sealed class CastTracker
 
     public IReadOnlyCollection<CastAnnouncementEvent> RecentCasts => recentCasts;
 
+    public bool IsCastStillActive(uint entityId, uint actionId, float minRemainingSeconds)
+    {
+        var snapshot = activeCastsSnapshot;
+        for (var i = 0; i < snapshot.Length; i++)
+        {
+            var cast = snapshot[i];
+            if (cast.EntityId == entityId && cast.ActionId == actionId)
+            {
+                return cast.RemainingSeconds >= minRemainingSeconds;
+            }
+        }
+
+        return false;
+    }
+
     public void Reset()
     {
         states.Clear();
         lastAnnounced.Clear();
         activeCasts.Clear();
+        activeCastsSnapshot = [];
     }
 
     public void ClearRecentCasts() => recentCasts.Clear();
@@ -168,6 +185,7 @@ public sealed class CastTracker
         PruneExpired(nowUtc);
 
         activeCasts.Sort(CompareActiveCasts);
+        activeCastsSnapshot = activeCasts.Count == 0 ? [] : [.. activeCasts];
         return emitted;
     }
 

@@ -104,7 +104,9 @@ public sealed class CactbotBridgeConfig
     public int Port { get; set; } = 47621;
     public string AuthToken { get; set; } = string.Empty;
     public string ExtraAllowedOrigin { get; set; } = string.Empty;
-    public bool SuppressCastCalloutsWhileCactbotActive { get; set; } = true;
+    public bool PreemptCastCallouts { get; set; } = true;
+    public int CastLeadDelayMilliseconds { get; set; } = 150;
+    public bool SuppressCastCalloutsWhileCactbotActive { get; set; }
     public int CactbotSuppressWindowMilliseconds { get; set; } = 2500;
 }
 
@@ -115,6 +117,7 @@ public sealed class SirenSettings
     public bool CombatOnly { get; set; }
     public bool AnnounceInterruptibleOnly { get; set; }
     public float MinCastTimeSeconds { get; set; }
+    public float MinRemainingCastSecondsToSpeak { get; set; } = 0.75f;
     public int DebounceMilliseconds { get; set; } = 350;
 
     // Duty & zone filters
@@ -161,6 +164,7 @@ public sealed class SirenSettings
     public int OutputDeviceNumber { get; set; } = -1;
     public float Volume { get; set; } = 1.0f;
     public bool QueueSpeech { get; set; }
+    public int CalloutSeparationMilliseconds { get; set; } = 350;
     public bool EnableDiskCache { get; set; } = true;
     public int MaxDiskCacheMegabytes { get; set; } = 100;
     public int RequestTimeoutSeconds { get; set; } = 15;
@@ -186,6 +190,7 @@ public sealed class SirenSettings
         CombatOnly = CombatOnly,
         AnnounceInterruptibleOnly = AnnounceInterruptibleOnly,
         MinCastTimeSeconds = MinCastTimeSeconds,
+        MinRemainingCastSecondsToSpeak = MinRemainingCastSecondsToSpeak,
         DebounceMilliseconds = DebounceMilliseconds,
         MuteInOpenWorld = MuteInOpenWorld,
         MuteInDungeons = MuteInDungeons,
@@ -289,6 +294,7 @@ public sealed class SirenSettings
         OutputDeviceNumber = OutputDeviceNumber,
         Volume = Volume,
         QueueSpeech = QueueSpeech,
+        CalloutSeparationMilliseconds = CalloutSeparationMilliseconds,
         EnableDiskCache = EnableDiskCache,
         MaxDiskCacheMegabytes = MaxDiskCacheMegabytes,
         RequestTimeoutSeconds = RequestTimeoutSeconds,
@@ -299,6 +305,8 @@ public sealed class SirenSettings
             Port = CactbotBridge.Port,
             AuthToken = CactbotBridge.AuthToken,
             ExtraAllowedOrigin = CactbotBridge.ExtraAllowedOrigin,
+            PreemptCastCallouts = CactbotBridge.PreemptCastCallouts,
+            CastLeadDelayMilliseconds = CactbotBridge.CastLeadDelayMilliseconds,
             SuppressCastCalloutsWhileCactbotActive = CactbotBridge.SuppressCastCalloutsWhileCactbotActive,
             CactbotSuppressWindowMilliseconds = CactbotBridge.CactbotSuppressWindowMilliseconds,
         },

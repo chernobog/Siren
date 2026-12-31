@@ -803,6 +803,13 @@ public sealed class ConfigWindow : Window, IDisposable
             changed = true;
         }
 
+        var sepMs = s.CalloutSeparationMilliseconds;
+        if (ImGui.SliderInt("Callout separation gap (ms)##TtsSeparation", ref sepMs, 0, 1500))
+        {
+            s.CalloutSeparationMilliseconds = sepMs;
+            changed = true;
+        }
+
         var diskCache = s.EnableDiskCache;
         if (ImGui.Checkbox("Enable disk audio cache (SHA-256 keyed)", ref diskCache))
         {
@@ -1691,14 +1698,43 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextWrapped("1. Save the copied snippet to: <IINACT config dir>\\cactbot_user\\raidboss.js (append if you already have a raidboss.js).");
             ImGui.TextWrapped("2. Keep 'Force Google TTS' UNCHECKED in IINACT's Text to Speech tab so returning '' silences IINACT's built-in TTS.");
             ImGui.TextWrapped("3. Set Cactbot Raidboss 'Default alert output' to 'Text and TTS' or 'TTS Only', then reload your overlay.");
-            ImGui.TextWrapped("4. Tip: Enable 'Queue speech sequentially' in Siren's TTS Engine tab so Cactbot and Siren callouts never talk over each other.");
+            ImGui.TextWrapped("4. When this bridge is enabled, Siren automatically serializes speech and prioritizes Cactbot callouts over enemy cast-bar callouts.");
         }
 
         ImGui.Separator();
-        ImGui.TextUnformatted("Overlap Prevention");
+        ImGui.TextUnformatted("Priority, Separation & Timing");
+        ImGui.TextDisabled("Cactbot callouts always take priority over Siren cast-bar callouts.");
+
+        var preempt = cfg.PreemptCastCallouts;
+        if (ImGui.Checkbox("Preempt playing cast-bar callouts when Cactbot speaks", ref preempt))
+        {
+            cfg.PreemptCastCallouts = preempt;
+            changed = true;
+        }
+
+        var leadDelayMs = cfg.CastLeadDelayMilliseconds;
+        if (ImGui.SliderInt("Cast-bar yield delay when bridge is active (ms)##CactbotLeadDelay", ref leadDelayMs, 0, 1000))
+        {
+            cfg.CastLeadDelayMilliseconds = leadDelayMs;
+            changed = true;
+        }
+
+        var sepMs = s.CalloutSeparationMilliseconds;
+        if (ImGui.SliderInt("Callout separation gap (ms)##CactbotSeparation", ref sepMs, 0, 1500))
+        {
+            s.CalloutSeparationMilliseconds = sepMs;
+            changed = true;
+        }
+
+        var minRemainSec = s.MinRemainingCastSecondsToSpeak;
+        if (ImGui.SliderFloat("Drop delayed cast callout if less than (seconds) remain##CactbotMinRemain", ref minRemainSec, 0.0f, 5.0f, "%.2fs"))
+        {
+            s.MinRemainingCastSecondsToSpeak = minRemainSec;
+            changed = true;
+        }
 
         var suppress = cfg.SuppressCastCalloutsWhileCactbotActive;
-        if (ImGui.Checkbox("Suppress Siren enemy-cast callouts right after Cactbot speaks", ref suppress))
+        if (ImGui.Checkbox("Hard-suppress Siren cast callouts right after Cactbot speaks (skip instead of queuing)", ref suppress))
         {
             cfg.SuppressCastCalloutsWhileCactbotActive = suppress;
             changed = true;
