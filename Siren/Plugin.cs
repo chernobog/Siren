@@ -99,6 +99,7 @@ public sealed class Plugin : IDalamudPlugin
 
         configWindow = new ConfigWindow(
             configuration,
+            configDir,
             SaveConfiguration,
             tracker,
             orchestrator,

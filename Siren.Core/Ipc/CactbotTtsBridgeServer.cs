@@ -123,12 +123,15 @@ public sealed class CactbotTtsBridgeServer : IDisposable
         return false;
     }
 
+    public const string ScriptStartMarker = "// >>> SIREN CACTBOT BRIDGE START (managed by Siren - do not edit this block)";
+    public const string ScriptEndMarker = "// <<< SIREN CACTBOT BRIDGE END";
+
     public static string BuildRaidbossUserScript(int port, string authToken)
     {
         var tokenLiteral = JsonSerializer.Serialize(authToken);
         return $$"""
+            {{ScriptStartMarker}}
             // Siren local TTS bridge for Cactbot + IINACT
-            // Save to: <IINACT config dir>/cactbot_user/raidboss.js
             // Keep "Force Google TTS" UNCHECKED in IINACT so returning '' stays silent.
             (() => {
               const SIREN_URL = 'http://127.0.0.1:{{port}}/speak';
@@ -148,6 +151,7 @@ public sealed class CactbotTtsBridgeServer : IDisposable
                 return '';
               };
             })();
+            {{ScriptEndMarker}}
             """;
     }
 
