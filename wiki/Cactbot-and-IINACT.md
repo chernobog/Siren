@@ -1,0 +1,43 @@
+# Cactbot & IINACT Integration
+
+Siren can act as the TTS backend for **Cactbot Raidboss** running inside **IINACT** (via `Options.TransformTts`), allowing Cactbot and Siren to share your configured voice, volume, output audio device, SHA-256 disk cache, speech queue, and monthly usage estimate.
+
+## Automatic 1-Click Setup (`raidboss.js`)
+
+Open `/siren` and switch to the **Cactbot / IINACT** tab:
+
+1. Check **Enable local Cactbot TTS bridge (127.0.0.1 only)**.
+2. Click **Install / Update `raidboss.js`**.
+3. In IINACT's **Text to Speech** tab, keep **Force Google TTS** unchecked so returning `''` silences IINACT's built-in TTS.
+4. In Cactbot Raidboss settings, set **Default alert output** to **Text and TTS** or **TTS Only**, then reload your Cactbot overlay.
+
+### How Auto-Detection Works
+
+- Siren locates the sibling `IINACT` (or `IINACTEx`) directory relative to Dalamud's own plugin config directory on **Windows**, **Linux** (XIVLauncher.Core / Wine / Proton), and **macOS** (XIV on Mac).
+- If you configured a custom `CactbotUserDirectory` in `RainbowMage.OverlayPlugin.config.json` (plain path or `file://` URI, with or without UTF-8 BOM), Siren detects and uses it automatically.
+- Under Wine/Proton/XIV on Mac, Siren detects `Z:\` POSIX host markers (Linux `/etc/os-release` or `/home` + `/usr`; macOS `SystemVersion.plist` or `/Users` + `/Applications`) and displays a readable **Host path:** alongside the **Wine path:**. On native Windows, it shows only the normal `Target file:` path (even if you install games on a real `Z:` drive).
+- The generated script is wrapped in managed `START`/`END` markers, so **Install / Update `raidboss.js`** preserves any existing user JavaScript and `CRLF`/`LF` line endings, and **Remove from `raidboss.js`** removes only Siren's block (deleting the file if it becomes empty).
+- An optional **Custom `cactbot_user` folder** override (accepting Windows, Wine, or Unix `/...` paths) and a collapsible **Manual Copy & Script Preview** section are also available.
+
+> **Upgrading from a manual snippet:** If you previously pasted Siren's snippet without managed markers, Siren detects it and refuses to double-install—remove the old block once, then click **Install / Update `raidboss.js`**.
+
+---
+
+## Priority, Separation & Timing
+
+- **Cactbot-first priority & preemption:** When the bridge is enabled, speech is serialized automatically even if **Queue speech sequentially** is off. Cactbot callouts (plus IPC, manual Test Speak, and `/siren speak`) run at `High` priority; enemy cast-bar callouts run at `Normal` priority. An incoming Cactbot callout preempts a playing cast-bar callout immediately (and skips the gap wait), while back-to-back Cactbot callouts never preempt each other and retain their spacing.
+- **Cast-bar yield delay (default `150 ms`):** When the bridge is active, enemy cast-bar callouts wait briefly before synthesizing or queuing so a simultaneous Cactbot trigger gets first dibs.
+- **Callout separation gap (default `350 ms`):** Configurable (`0–1500 ms`) in both the **TTS Engine** and **Cactbot / IINACT** tabs so sequential announcements don't blend together. Time already elapsed during a yield delay counts toward the gap.
+- **Stale-cast dropping (`Min remaining cast time to speak`, default `0.75s`):** Cast-bar callouts carry both an expiration timestamp and a live cast-active check. If a cast finishes, gets interrupted, or falls below the minimum remaining cast time while waiting behind Cactbot, it is dropped **before TTS synthesis** so stale casts are never announced and no cloud API quota is wasted.
+- **Hard suppression (optional):** Off by default now that preemption and queuing handle overlaps, but you can still opt into skipping Siren cast callouts during a configurable window after Cactbot speaks.
+
+---
+
+## Duty & Zone Filters
+
+In the **Tracking** tab (or via the quick preset in **Cactbot / IINACT**):
+
+- Mute enemy-cast tracking by duty category: **Open World**, **Dungeons**, **Trials**, **Raids**, **Ultimates**, **Deep / Variant Dungeons**, **Field Operations**, and **PvP**.
+- Toggle **High-End Duties only** (Extreme / Savage / Ultimate) or **Interruptible casts only**.
+- Mute individual zones by territory ID (add/remove the current zone directly from the UI).
+- Click **Apply Cactbot Duty Preset** to mute Trials, Raids, and Ultimates while leaving Open World and Dungeons active.

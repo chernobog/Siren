@@ -1,0 +1,48 @@
+name: Sync Wiki
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'wiki/**'
+      - '.github/workflows/wiki-sync.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: wiki-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-wiki:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: repo
+
+      - name: Checkout GitHub Wiki
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ github.repository }}.wiki
+          path: wiki-repo
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sync Markdown pages and push
+        run: |
+          set -euo pipefail
+          find wiki-repo -maxdepth 1 -type f -name '*.md' -delete
+          cp repo/wiki/*.md wiki-repo/
+          if [ -n "$(git -C wiki-repo status --porcelain)" ]; then
+            git -C wiki-repo config user.name "github-actions[bot]"
+            git -C wiki-repo config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git -C wiki-repo add -A
+            git -C wiki-repo commit -m "docs(wiki): sync wiki pages from main"
+            git -C wiki-repo push origin HEAD
+          else
+            echo "Wiki is already up to date."
+          fi
