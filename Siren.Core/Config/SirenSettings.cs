@@ -115,6 +115,7 @@ public sealed class SirenSettings
 {
     // General tracking
     public bool Enabled { get; set; } = true;
+    public bool AnnounceEnemyCasts { get; set; } = true;
     public bool CombatOnly { get; set; }
     public bool AnnounceInterruptibleOnly { get; set; }
     public float MinCastTimeSeconds { get; set; }
@@ -188,6 +189,7 @@ public sealed class SirenSettings
     public SirenSettings Clone() => new()
     {
         Enabled = Enabled,
+        AnnounceEnemyCasts = AnnounceEnemyCasts,
         CombatOnly = CombatOnly,
         AnnounceInterruptibleOnly = AnnounceInterruptibleOnly,
         MinCastTimeSeconds = MinCastTimeSeconds,

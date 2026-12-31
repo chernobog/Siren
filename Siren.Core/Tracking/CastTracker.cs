@@ -110,7 +110,7 @@ public sealed class CastTracker
                                 || prev.LastActionId != snap.ActionId
                                 || snap.CurrentCastTime + CastRestartToleranceSeconds < prev.LastCurrentCastTime;
 
-                if (isNewCast && settings.Enabled && snap.TotalCastTime >= settings.MinCastTimeSeconds)
+                if (isNewCast && settings.Enabled && settings.AnnounceEnemyCasts && snap.TotalCastTime >= settings.MinCastTimeSeconds)
                 {
                     if (settings.AnnounceInterruptibleOnly && !snap.IsInterruptible)
                     {

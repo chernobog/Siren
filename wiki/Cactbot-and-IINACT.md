@@ -23,6 +23,18 @@ Open `/siren` and switch to the **Cactbot / IINACT** tab:
 
 ---
 
+## TTS-Service-Only Mode (No Enemy Cast-Bar Callouts)
+
+If you only want Siren to act as the TTS backend for **Cactbot** (and optional IPC / **Test Speak**) without announcing enemy cast bars:
+
+- In the **Cactbot / IINACT** tab, check **TTS service only (disable enemy cast-bar callouts)**.
+- The same setting is synced with **Enable enemy cast-bar callouts** at the top of the **Tracking** tab and toggled via `/siren casts`.
+- Enemy cast tracking stops completely (zero cast-tracking overhead unless you also enable the optional cast-bar overlay).
+- Cactbot callouts, **Callout separation gap**, disk caching, output device routing, and monthly Google Cloud usage tracking all stay active.
+- The master **Enable Siren** checkbox (or `/siren toggle`) pauses all automatic speech including enemy casts, the Cactbot bridge, and IPC (manual **Test Speak** and `/siren speak` remain available).
+
+---
+
 ## Priority, Separation & Timing
 
 - **Cactbot-first priority & preemption:** When the bridge is enabled, speech is serialized automatically even if **Queue speech sequentially** is off. Cactbot callouts (plus IPC, manual Test Speak, and `/siren speak`) run at `High` priority; enemy cast-bar callouts run at `Normal` priority. An incoming Cactbot callout preempts a playing cast-bar callout immediately (and skips the gap wait), while back-to-back Cactbot callouts never preempt each other and retain their spacing.

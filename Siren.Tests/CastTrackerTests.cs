@@ -144,4 +144,25 @@ public sealed class CastTrackerTests
 
         Assert.Equal([4u, 3u, 2u, 1u], tracker.ActiveCasts.Select(c => c.EntityId).ToArray());
     }
+
+    [Fact]
+    public void CastTracker_DoesNotEmitOrRecordRecentWhenAnnounceEnemyCastsIsFalse()
+    {
+        var tracker = new CastTracker();
+        var settings = new SirenSettings
+        {
+            Enabled = true,
+            AnnounceEnemyCasts = false,
+        };
+        var t0 = DateTimeOffset.UtcNow;
+
+        var emitted = tracker.Update(
+            [MakeCast(10, 500, "Flare", 0.2f, 4.0f, WatchSourceFlags.Boss)],
+            settings,
+            t0);
+
+        Assert.Empty(emitted);
+        Assert.Empty(tracker.RecentCasts);
+        Assert.Single(tracker.ActiveCasts);
+    }
 }

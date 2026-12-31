@@ -206,6 +206,16 @@ public sealed class ConfigWindow : Window, IDisposable
             }
         }
 
+        if (!s.AnnounceEnemyCasts)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(0.38f, 0.88f, 0.56f, 1.0f)))
+            {
+                ImGui.TextWrapped(s.CactbotBridge.Enabled
+                    ? "Mode: Cactbot / TTS service only (enemy cast-bar callouts disabled)."
+                    : "Mode: TTS service only (enemy cast-bar callouts disabled). Enable the Cactbot bridge in the Cactbot / IINACT tab to receive Cactbot callouts.");
+            }
+        }
+
         ImGui.Separator();
 
         using var tabBar = ImRaii.TabBar("SirenTabs");
@@ -259,81 +269,112 @@ public sealed class ConfigWindow : Window, IDisposable
     {
         var changed = false;
 
-        var combatOnly = s.CombatOnly;
-        if (ImGui.Checkbox("Announce only while in combat", ref combatOnly))
+        var announceCasts = s.AnnounceEnemyCasts;
+        if (ImGui.Checkbox("Enable enemy cast-bar callouts", ref announceCasts))
         {
-            s.CombatOnly = combatOnly;
-            changed = true;
-        }
-
-        var interruptibleOnly = s.AnnounceInterruptibleOnly;
-        if (ImGui.Checkbox("Announce interruptible casts only", ref interruptibleOnly))
-        {
-            s.AnnounceInterruptibleOnly = interruptibleOnly;
-            changed = true;
-        }
-
-        ImGui.TextUnformatted("Watch Sources:");
-        var wt = s.WatchTarget;
-        if (ImGui.Checkbox("Target", ref wt))
-        {
-            s.WatchTarget = wt;
-            changed = true;
-        }
-
-        ImGui.SameLine();
-        var wft = s.WatchFocusTarget;
-        if (ImGui.Checkbox("Focus Target", ref wft))
-        {
-            s.WatchFocusTarget = wft;
-            changed = true;
-        }
-
-        ImGui.SameLine();
-        var wtot = s.WatchTargetOfTarget;
-        if (ImGui.Checkbox("Target of Target", ref wtot))
-        {
-            s.WatchTargetOfTarget = wtot;
-            changed = true;
-        }
-
-        ImGui.SameLine();
-        var wb = s.WatchBosses;
-        if (ImGui.Checkbox("Auto-detected Bosses", ref wb))
-        {
-            s.WatchBosses = wb;
-            changed = true;
-        }
-
-        if (s.WatchBosses)
-        {
-            var mult = s.BossHpMultiplier;
-            if (ImGui.SliderFloat("Boss HP multiplier (x player HP)", ref mult, 1.0f, 50.0f, "%.1fx"))
+            s.AnnounceEnemyCasts = announceCasts;
+            if (!s.AnnounceEnemyCasts && !s.OverlayEnabled)
             {
-                s.BossHpMultiplier = mult;
+                tracker.Reset();
+            }
+
+            changed = true;
+        }
+
+        if (!s.AnnounceEnemyCasts)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1.0f, 0.82f, 0.40f, 1.0f)))
+            {
+                ImGui.TextWrapped(s.OverlayEnabled
+                    ? "Enemy cast-bar callouts are disabled (TTS-service / Cactbot-only mode). The cast-bar overlay still uses Watch Sources below."
+                    : "Enemy cast-bar callouts are disabled (TTS-service / Cactbot-only mode). Cactbot bridge, IPC, and Test Speak remain active.");
+            }
+        }
+
+        using (ImRaii.Disabled(!s.AnnounceEnemyCasts))
+        {
+            var combatOnly = s.CombatOnly;
+            if (ImGui.Checkbox("Announce only while in combat", ref combatOnly))
+            {
+                s.CombatOnly = combatOnly;
                 changed = true;
             }
 
-            var minHp = (int)Math.Min(int.MaxValue, s.BossMinAbsoluteHp);
-            if (ImGui.InputInt("Boss minimum absolute HP", ref minHp, 10_000, 50_000))
+            var interruptibleOnly = s.AnnounceInterruptibleOnly;
+            if (ImGui.Checkbox("Announce interruptible casts only", ref interruptibleOnly))
             {
-                s.BossMinAbsoluteHp = (uint)Math.Max(0, minHp);
+                s.AnnounceInterruptibleOnly = interruptibleOnly;
                 changed = true;
             }
         }
 
-        var minCast = s.MinCastTimeSeconds;
-        if (ImGui.SliderFloat("Minimum cast time (seconds)", ref minCast, 0.0f, 10.0f, "%.1fs"))
+        using (ImRaii.Disabled(!s.AnnounceEnemyCasts && !s.OverlayEnabled))
         {
-            s.MinCastTimeSeconds = minCast;
-            changed = true;
+            ImGui.TextUnformatted("Watch Sources:");
+            var wt = s.WatchTarget;
+            if (ImGui.Checkbox("Target", ref wt))
+            {
+                s.WatchTarget = wt;
+                changed = true;
+            }
+
+            ImGui.SameLine();
+            var wft = s.WatchFocusTarget;
+            if (ImGui.Checkbox("Focus Target", ref wft))
+            {
+                s.WatchFocusTarget = wft;
+                changed = true;
+            }
+
+            ImGui.SameLine();
+            var wtot = s.WatchTargetOfTarget;
+            if (ImGui.Checkbox("Target of Target", ref wtot))
+            {
+                s.WatchTargetOfTarget = wtot;
+                changed = true;
+            }
+
+            ImGui.SameLine();
+            var wb = s.WatchBosses;
+            if (ImGui.Checkbox("Auto-detected Bosses", ref wb))
+            {
+                s.WatchBosses = wb;
+                changed = true;
+            }
+
+            if (s.WatchBosses)
+            {
+                var mult = s.BossHpMultiplier;
+                if (ImGui.SliderFloat("Boss HP multiplier (x player HP)", ref mult, 1.0f, 50.0f, "%.1fx"))
+                {
+                    s.BossHpMultiplier = mult;
+                    changed = true;
+                }
+
+                var minHp = (int)Math.Min(int.MaxValue, s.BossMinAbsoluteHp);
+                if (ImGui.InputInt("Boss minimum absolute HP", ref minHp, 10_000, 50_000))
+                {
+                    s.BossMinAbsoluteHp = (uint)Math.Max(0, minHp);
+                    changed = true;
+                }
+            }
         }
 
-        var debounce = s.DebounceMilliseconds;
-        if (ImGui.SliderInt("Debounce window (ms)", ref debounce, 0, 2000))
+        using (ImRaii.Disabled(!s.AnnounceEnemyCasts))
         {
-            s.DebounceMilliseconds = debounce;
-            changed = true;
+            var minCast = s.MinCastTimeSeconds;
+            if (ImGui.SliderFloat("Minimum cast time (seconds)", ref minCast, 0.0f, 10.0f, "%.1fs"))
+            {
+                s.MinCastTimeSeconds = minCast;
+                changed = true;
+            }
+
+            var debounce = s.DebounceMilliseconds;
+            if (ImGui.SliderInt("Debounce window (ms)", ref debounce, 0, 2000))
+            {
+                s.DebounceMilliseconds = debounce;
+                changed = true;
+            }
         }
 
         var enableIpc = s.EnableIpc;
@@ -346,103 +387,106 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.Separator();
         ImGui.TextUnformatted("Duty & Zone Filters");
 
-        var zone = getCurrentZone();
-        var isZoneMuted = ZoneFilterEvaluator.IsCastTrackingMuted(zone, s, out var muteReason);
-        var zoneLabel = zone.TerritoryId == 0
-            ? "Current zone: (not logged in / unknown)"
-            : $"Current zone: {TextSanitizer.SanitizeText(zone.ZoneName)} [{ZoneContext.GetCategoryLabel(zone.Category)}{(zone.IsHighEndDuty ? " - High-End" : string.Empty)}] (ID {zone.TerritoryId})";
-        ImGui.TextWrapped(isZoneMuted ? $"{zoneLabel} -- MUTED ({muteReason})" : zoneLabel);
-
-        if (zone.TerritoryId != 0)
+        using (ImRaii.Disabled(!s.AnnounceEnemyCasts))
         {
-            var isThisZoneListed = s.MutedTerritoryIds.Contains(zone.TerritoryId);
-            if (ImGui.SmallButton(isThisZoneListed ? "Unmute Current Zone" : "Mute Current Zone"))
+            var zone = getCurrentZone();
+            var isZoneMuted = ZoneFilterEvaluator.IsCastTrackingMuted(zone, s, out var muteReason);
+            var zoneLabel = zone.TerritoryId == 0
+                ? "Current zone: (not logged in / unknown)"
+                : $"Current zone: {TextSanitizer.SanitizeText(zone.ZoneName)} [{ZoneContext.GetCategoryLabel(zone.Category)}{(zone.IsHighEndDuty ? " - High-End" : string.Empty)}] (ID {zone.TerritoryId})";
+            ImGui.TextWrapped(isZoneMuted ? $"{zoneLabel} -- MUTED ({muteReason})" : zoneLabel);
+
+            if (zone.TerritoryId != 0)
             {
-                if (isThisZoneListed)
+                var isThisZoneListed = s.MutedTerritoryIds.Contains(zone.TerritoryId);
+                if (ImGui.SmallButton(isThisZoneListed ? "Unmute Current Zone" : "Mute Current Zone"))
                 {
-                    s.MutedTerritoryIds.Remove(zone.TerritoryId);
-                }
-                else
-                {
-                    s.MutedTerritoryIds.Add(zone.TerritoryId);
+                    if (isThisZoneListed)
+                    {
+                        s.MutedTerritoryIds.Remove(zone.TerritoryId);
+                    }
+                    else
+                    {
+                        s.MutedTerritoryIds.Add(zone.TerritoryId);
+                    }
+
+                    changed = true;
                 }
 
+                ImGui.SameLine();
+            }
+
+            if (ImGui.SmallButton("Cactbot Preset (Mute Trials/Raids/Ultimates)"))
+            {
+                ZoneFilterEvaluator.ApplyCactbotDutyPreset(s);
                 changed = true;
             }
 
             ImGui.SameLine();
-        }
-
-        if (ImGui.SmallButton("Cactbot Preset (Mute Trials/Raids/Ultimates)"))
-        {
-            ZoneFilterEvaluator.ApplyCactbotDutyPreset(s);
-            changed = true;
-        }
-
-        ImGui.SameLine();
-        if (ImGui.SmallButton("Clear Duty Filters"))
-        {
-            ZoneFilterEvaluator.ClearDutyFilters(s);
-            changed = true;
-        }
-
-        var muteHighEnd = s.MuteInHighEndDutiesOnly;
-        if (ImGui.Checkbox("Mute in High-End Duties (Extreme / Savage / Ultimate)", ref muteHighEnd))
-        {
-            s.MuteInHighEndDutiesOnly = muteHighEnd;
-            changed = true;
-        }
-
-        ImGui.TextUnformatted("Mute in:");
-        ImGui.SameLine();
-        var mOpen = s.MuteInOpenWorld;
-        if (ImGui.Checkbox("Open World", ref mOpen)) { s.MuteInOpenWorld = mOpen; changed = true; }
-        ImGui.SameLine();
-        var mDun = s.MuteInDungeons;
-        if (ImGui.Checkbox("Dungeons", ref mDun)) { s.MuteInDungeons = mDun; changed = true; }
-        ImGui.SameLine();
-        var mTri = s.MuteInTrials;
-        if (ImGui.Checkbox("Trials", ref mTri)) { s.MuteInTrials = mTri; changed = true; }
-        ImGui.SameLine();
-        var mRaid = s.MuteInRaids;
-        if (ImGui.Checkbox("Raids", ref mRaid)) { s.MuteInRaids = mRaid; changed = true; }
-
-        var mUlt = s.MuteInUltimates;
-        if (ImGui.Checkbox("Ultimates", ref mUlt)) { s.MuteInUltimates = mUlt; changed = true; }
-        ImGui.SameLine();
-        var mDeep = s.MuteInDeepAndVariantDungeons;
-        if (ImGui.Checkbox("Deep/Variant", ref mDeep)) { s.MuteInDeepAndVariantDungeons = mDeep; changed = true; }
-        ImGui.SameLine();
-        var mField = s.MuteInFieldOperations;
-        if (ImGui.Checkbox("Field Ops", ref mField)) { s.MuteInFieldOperations = mField; changed = true; }
-        ImGui.SameLine();
-        var mPvp = s.MuteInPvP;
-        if (ImGui.Checkbox("PvP", ref mPvp)) { s.MuteInPvP = mPvp; changed = true; }
-
-        if (s.MutedTerritoryIds.Count > 0)
-        {
-            using var tree = ImRaii.TreeNode($"Muted Zone IDs ({s.MutedTerritoryIds.Count})##MutedZones");
-            if (tree.Success)
+            if (ImGui.SmallButton("Clear Duty Filters"))
             {
-                uint? removeZoneId = null;
-                for (var i = 0; i < s.MutedTerritoryIds.Count; i++)
+                ZoneFilterEvaluator.ClearDutyFilters(s);
+                changed = true;
+            }
+
+            var muteHighEnd = s.MuteInHighEndDutiesOnly;
+            if (ImGui.Checkbox("Mute in High-End Duties (Extreme / Savage / Ultimate)", ref muteHighEnd))
+            {
+                s.MuteInHighEndDutiesOnly = muteHighEnd;
+                changed = true;
+            }
+
+            ImGui.TextUnformatted("Mute in:");
+            ImGui.SameLine();
+            var mOpen = s.MuteInOpenWorld;
+            if (ImGui.Checkbox("Open World", ref mOpen)) { s.MuteInOpenWorld = mOpen; changed = true; }
+            ImGui.SameLine();
+            var mDun = s.MuteInDungeons;
+            if (ImGui.Checkbox("Dungeons", ref mDun)) { s.MuteInDungeons = mDun; changed = true; }
+            ImGui.SameLine();
+            var mTri = s.MuteInTrials;
+            if (ImGui.Checkbox("Trials", ref mTri)) { s.MuteInTrials = mTri; changed = true; }
+            ImGui.SameLine();
+            var mRaid = s.MuteInRaids;
+            if (ImGui.Checkbox("Raids", ref mRaid)) { s.MuteInRaids = mRaid; changed = true; }
+
+            var mUlt = s.MuteInUltimates;
+            if (ImGui.Checkbox("Ultimates", ref mUlt)) { s.MuteInUltimates = mUlt; changed = true; }
+            ImGui.SameLine();
+            var mDeep = s.MuteInDeepAndVariantDungeons;
+            if (ImGui.Checkbox("Deep/Variant", ref mDeep)) { s.MuteInDeepAndVariantDungeons = mDeep; changed = true; }
+            ImGui.SameLine();
+            var mField = s.MuteInFieldOperations;
+            if (ImGui.Checkbox("Field Ops", ref mField)) { s.MuteInFieldOperations = mField; changed = true; }
+            ImGui.SameLine();
+            var mPvp = s.MuteInPvP;
+            if (ImGui.Checkbox("PvP", ref mPvp)) { s.MuteInPvP = mPvp; changed = true; }
+
+            if (s.MutedTerritoryIds.Count > 0)
+            {
+                using var tree = ImRaii.TreeNode($"Muted Zone IDs ({s.MutedTerritoryIds.Count})##MutedZones");
+                if (tree.Success)
                 {
-                    var tid = s.MutedTerritoryIds[i];
-                    using (ImRaii.PushId(i))
+                    uint? removeZoneId = null;
+                    for (var i = 0; i < s.MutedTerritoryIds.Count; i++)
                     {
-                        ImGui.TextUnformatted($"Territory ID: {tid}");
-                        ImGui.SameLine();
-                        if (ImGui.SmallButton("X"))
+                        var tid = s.MutedTerritoryIds[i];
+                        using (ImRaii.PushId(i))
                         {
-                            removeZoneId = tid;
+                            ImGui.TextUnformatted($"Territory ID: {tid}");
+                            ImGui.SameLine();
+                            if (ImGui.SmallButton("X"))
+                            {
+                                removeZoneId = tid;
+                            }
                         }
                     }
-                }
 
-                if (removeZoneId is uint toRemove)
-                {
-                    s.MutedTerritoryIds.Remove(toRemove);
-                    changed = true;
+                    if (removeZoneId is uint toRemove)
+                    {
+                        s.MutedTerritoryIds.Remove(toRemove);
+                        changed = true;
+                    }
                 }
             }
         }
@@ -1655,6 +1699,28 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextDisabled("Bridge stopped.");
         }
 
+        var ttsOnly = !s.AnnounceEnemyCasts;
+        if (ImGui.Checkbox("TTS service only (disable enemy cast-bar callouts)", ref ttsOnly))
+        {
+            s.AnnounceEnemyCasts = !ttsOnly;
+            if (!s.AnnounceEnemyCasts && !s.OverlayEnabled)
+            {
+                tracker.Reset();
+            }
+
+            saveConfig();
+        }
+
+        if (!s.AnnounceEnemyCasts)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+            {
+                ImGui.TextWrapped(cfg.Enabled
+                    ? "Enemy cast-bar callouts are off. Siren acts solely as your TTS engine for Cactbot (plus IPC and Test Speak)."
+                    : "Enemy cast-bar callouts are off. Check 'Enable local Cactbot TTS bridge' above to route Cactbot callouts into Siren.");
+            }
+        }
+
         var port = cfg.Port;
         ImGui.SetNextItemWidth(160);
         if (ImGui.InputInt("Port (1024-65535)##CactbotPort", ref port))
@@ -1864,21 +1930,9 @@ public sealed class ConfigWindow : Window, IDisposable
 
         ImGui.Separator();
         ImGui.TextUnformatted("Priority, Separation & Timing");
-        ImGui.TextDisabled("Cactbot callouts always take priority over Siren cast-bar callouts.");
-
-        var preempt = cfg.PreemptCastCallouts;
-        if (ImGui.Checkbox("Preempt playing cast-bar callouts when Cactbot speaks", ref preempt))
-        {
-            cfg.PreemptCastCallouts = preempt;
-            changed = true;
-        }
-
-        var leadDelayMs = cfg.CastLeadDelayMilliseconds;
-        if (ImGui.SliderInt("Cast-bar yield delay when bridge is active (ms)##CactbotLeadDelay", ref leadDelayMs, 0, 1000))
-        {
-            cfg.CastLeadDelayMilliseconds = leadDelayMs;
-            changed = true;
-        }
+        ImGui.TextDisabled(s.AnnounceEnemyCasts
+            ? "Cactbot callouts always take priority over Siren cast-bar callouts."
+            : "Enemy cast-bar callouts are disabled; Callout separation gap still spaces back-to-back Cactbot callouts.");
 
         var sepMs = s.CalloutSeparationMilliseconds;
         if (ImGui.SliderInt("Callout separation gap (ms)##CactbotSeparation", ref sepMs, 0, 1500))
@@ -1887,36 +1941,53 @@ public sealed class ConfigWindow : Window, IDisposable
             changed = true;
         }
 
-        var minRemainSec = s.MinRemainingCastSecondsToSpeak;
-        if (ImGui.SliderFloat("Min remaining cast time to speak (s)##CactbotMinRemain", ref minRemainSec, 0.0f, 5.0f, "%.2fs"))
+        using (ImRaii.Disabled(!s.AnnounceEnemyCasts))
         {
-            s.MinRemainingCastSecondsToSpeak = minRemainSec;
-            changed = true;
-        }
-
-        var suppress = cfg.SuppressCastCalloutsWhileCactbotActive;
-        if (ImGui.Checkbox("Hard-suppress Siren cast callouts right after Cactbot speaks (skip instead of queuing)", ref suppress))
-        {
-            cfg.SuppressCastCalloutsWhileCactbotActive = suppress;
-            changed = true;
-        }
-
-        if (cfg.SuppressCastCalloutsWhileCactbotActive)
-        {
-            var windowMs = cfg.CactbotSuppressWindowMilliseconds;
-            if (ImGui.SliderInt("Suppression window (ms)##CactbotSuppress", ref windowMs, 0, 15000))
+            var preempt = cfg.PreemptCastCallouts;
+            if (ImGui.Checkbox("Preempt playing cast-bar callouts when Cactbot speaks", ref preempt))
             {
-                cfg.CactbotSuppressWindowMilliseconds = windowMs;
+                cfg.PreemptCastCallouts = preempt;
                 changed = true;
             }
-        }
 
-        if (ImGui.Button("Apply Cactbot Duty Preset (Mute Trials / Raids / Ultimates)"))
-        {
-            ZoneFilterEvaluator.ApplyCactbotDutyPreset(s);
-            changed = true;
-            cactbotActionIsError = false;
-            cactbotCopyMessage = "Muted Siren enemy-cast callouts in Trials, Raids, and Ultimates (Open World & Dungeons stay active).";
+            var leadDelayMs = cfg.CastLeadDelayMilliseconds;
+            if (ImGui.SliderInt("Cast-bar yield delay when bridge is active (ms)##CactbotLeadDelay", ref leadDelayMs, 0, 1000))
+            {
+                cfg.CastLeadDelayMilliseconds = leadDelayMs;
+                changed = true;
+            }
+
+            var minRemainSec = s.MinRemainingCastSecondsToSpeak;
+            if (ImGui.SliderFloat("Min remaining cast time to speak (s)##CactbotMinRemain", ref minRemainSec, 0.0f, 5.0f, "%.2fs"))
+            {
+                s.MinRemainingCastSecondsToSpeak = minRemainSec;
+                changed = true;
+            }
+
+            var suppress = cfg.SuppressCastCalloutsWhileCactbotActive;
+            if (ImGui.Checkbox("Hard-suppress Siren cast callouts right after Cactbot speaks (skip instead of queuing)", ref suppress))
+            {
+                cfg.SuppressCastCalloutsWhileCactbotActive = suppress;
+                changed = true;
+            }
+
+            if (cfg.SuppressCastCalloutsWhileCactbotActive)
+            {
+                var windowMs = cfg.CactbotSuppressWindowMilliseconds;
+                if (ImGui.SliderInt("Suppression window (ms)##CactbotSuppress", ref windowMs, 0, 15000))
+                {
+                    cfg.CactbotSuppressWindowMilliseconds = windowMs;
+                    changed = true;
+                }
+            }
+
+            if (ImGui.Button("Apply Cactbot Duty Preset (Mute Trials / Raids / Ultimates)"))
+            {
+                ZoneFilterEvaluator.ApplyCactbotDutyPreset(s);
+                changed = true;
+                cactbotActionIsError = false;
+                cactbotCopyMessage = "Muted Siren enemy-cast callouts in Trials, Raids, and Ultimates (Open World & Dungeons stay active).";
+            }
         }
 
         if (changed)
