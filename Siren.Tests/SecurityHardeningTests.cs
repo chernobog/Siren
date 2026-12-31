@@ -40,6 +40,7 @@ public sealed class SecurityHardeningTests : IDisposable
             AmazonPolly = new AmazonPollyTtsConfig { AccessKeyId = "ak-polly", SecretAccessKey = "sk-polly", SessionToken = "st-polly" },
             AzureSpeech = new AzureSpeechTtsConfig { SubscriptionKey = "k-azure" },
             ElevenLabs = new ElevenLabsTtsConfig { ApiKey = "k-eleven" },
+            CactbotBridge = new CactbotBridgeConfig { AuthToken = "tok-cactbot" },
         };
 
         store.Save(SirenSecrets.ExtractFrom(settings));
@@ -49,6 +50,7 @@ public sealed class SecurityHardeningTests : IDisposable
         var rawContent = File.ReadAllText(secretPath);
         Assert.DoesNotContain("k-openai", rawContent, StringComparison.Ordinal);
         Assert.DoesNotContain("sk-polly", rawContent, StringComparison.Ordinal);
+        Assert.DoesNotContain("tok-cactbot", rawContent, StringComparison.Ordinal);
 
         if (!OperatingSystem.IsWindows())
         {
@@ -65,11 +67,14 @@ public sealed class SecurityHardeningTests : IDisposable
         Assert.Equal("st-polly", loaded.AmazonPollySessionToken);
         Assert.Equal("k-azure", loaded.AzureSpeechSubscriptionKey);
         Assert.Equal("k-eleven", loaded.ElevenLabsApiKey);
+        Assert.Equal("tok-cactbot", loaded.CactbotBridgeAuthToken);
 
         var scrubbed = settings.WithoutSecrets();
         Assert.False(SirenSecrets.ExtractFrom(scrubbed).HasAnySecret());
+        Assert.Equal(string.Empty, scrubbed.CactbotBridge.AuthToken);
         // Original settings remain intact in memory.
         Assert.Equal("k-openai", settings.OpenAi.ApiKey);
+        Assert.Equal("tok-cactbot", settings.CactbotBridge.AuthToken);
     }
 
     [Fact]

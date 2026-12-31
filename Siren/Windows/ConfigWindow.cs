@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Siren.Core.Audio;
 using Siren.Core.Config;
+using Siren.Core.Ipc;
 using Siren.Core.Models;
 using Siren.Core.Security;
 using Siren.Core.Tracking;
@@ -39,6 +40,10 @@ public sealed class ConfigWindow : Window, IDisposable
     private readonly IAudioPlayer audioPlayer;
     private readonly VoicevoxTtsProvider voicevoxProvider;
     private readonly GoogleCloudTtsProvider googleCloudProvider;
+    private readonly GoogleCloudUsageTracker googleUsageTracker;
+    private readonly CactbotTtsBridgeServer cactbotBridge;
+    private readonly Func<ZoneContext> getCurrentZone;
+    private readonly Action applyCactbotBridge;
     private readonly Action<string> speakCallback;
     private readonly Func<string?> getLastStatus;
     private readonly Action<string> setStatus;
@@ -51,6 +56,7 @@ public sealed class ConfigWindow : Window, IDisposable
     private string testText = "Tank buster incoming";
     private string importPath = string.Empty;
     private string importMessage = string.Empty;
+    private string cactbotCopyMessage = string.Empty;
     private volatile string speakerFetchMessage = string.Empty;
     private volatile bool isFetchingSpeakers;
     private volatile IReadOnlyList<VoicevoxSpeakerInfo> voicevoxSpeakers = [];
@@ -62,9 +68,11 @@ public sealed class ConfigWindow : Window, IDisposable
     private int googleFetchGeneration;
     private string googleVoiceFilter = string.Empty;
     private bool googleManualVoiceEntry;
+    private bool googleFreeTierOnly;
     private IReadOnlyList<GoogleCloudVoiceInfo>? cachedGoogleVoicesRef;
     private string? cachedGoogleLang;
     private string? cachedGoogleFilter;
+    private bool cachedGoogleFreeTierOnly;
     private IReadOnlyList<GoogleCloudVoiceInfo> cachedFilteredGoogleVoices = [];
     private int newRuleMatchKind = (int)DictionaryMatchKind.ExactName;
     private string newRulePattern = string.Empty;
@@ -80,6 +88,10 @@ public sealed class ConfigWindow : Window, IDisposable
         IAudioPlayer audioPlayer,
         VoicevoxTtsProvider voicevoxProvider,
         GoogleCloudTtsProvider googleCloudProvider,
+        GoogleCloudUsageTracker googleUsageTracker,
+        CactbotTtsBridgeServer cactbotBridge,
+        Func<ZoneContext> getCurrentZone,
+        Action applyCactbotBridge,
         Action<string> speakCallback,
         Func<string?> getLastStatus,
         Action<string> setStatus)
@@ -92,6 +104,10 @@ public sealed class ConfigWindow : Window, IDisposable
         this.audioPlayer = audioPlayer;
         this.voicevoxProvider = voicevoxProvider;
         this.googleCloudProvider = googleCloudProvider;
+        this.googleUsageTracker = googleUsageTracker;
+        this.cactbotBridge = cactbotBridge;
+        this.getCurrentZone = getCurrentZone;
+        this.applyCactbotBridge = applyCactbotBridge;
         this.speakCallback = speakCallback;
         this.getLastStatus = getLastStatus;
         this.setStatus = setStatus;
@@ -217,6 +233,14 @@ public sealed class ConfigWindow : Window, IDisposable
             }
         }
 
+        using (var cactbotTab = ImRaii.TabItem("Cactbot / IINACT"))
+        {
+            if (cactbotTab.Success)
+            {
+                DrawCactbotTab(s);
+            }
+        }
+
         using (var overlayTab = ImRaii.TabItem("Overlay"))
         {
             if (overlayTab.Success)
@@ -234,6 +258,13 @@ public sealed class ConfigWindow : Window, IDisposable
         if (ImGui.Checkbox("Announce only while in combat", ref combatOnly))
         {
             s.CombatOnly = combatOnly;
+            changed = true;
+        }
+
+        var interruptibleOnly = s.AnnounceInterruptibleOnly;
+        if (ImGui.Checkbox("Announce interruptible casts only", ref interruptibleOnly))
+        {
+            s.AnnounceInterruptibleOnly = interruptibleOnly;
             changed = true;
         }
 
@@ -305,6 +336,110 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             s.EnableIpc = enableIpc;
             changed = true;
+        }
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("Duty & Zone Filters");
+
+        var zone = getCurrentZone();
+        var isZoneMuted = ZoneFilterEvaluator.IsCastTrackingMuted(zone, s, out var muteReason);
+        var zoneLabel = zone.TerritoryId == 0
+            ? "Current zone: (not logged in / unknown)"
+            : $"Current zone: {TextSanitizer.SanitizeText(zone.ZoneName)} [{ZoneContext.GetCategoryLabel(zone.Category)}{(zone.IsHighEndDuty ? " - High-End" : string.Empty)}] (ID {zone.TerritoryId})";
+        ImGui.TextWrapped(isZoneMuted ? $"{zoneLabel} -- MUTED ({muteReason})" : zoneLabel);
+
+        if (zone.TerritoryId != 0)
+        {
+            var isThisZoneListed = s.MutedTerritoryIds.Contains(zone.TerritoryId);
+            if (ImGui.SmallButton(isThisZoneListed ? "Unmute Current Zone" : "Mute Current Zone"))
+            {
+                if (isThisZoneListed)
+                {
+                    s.MutedTerritoryIds.Remove(zone.TerritoryId);
+                }
+                else
+                {
+                    s.MutedTerritoryIds.Add(zone.TerritoryId);
+                }
+
+                changed = true;
+            }
+
+            ImGui.SameLine();
+        }
+
+        if (ImGui.SmallButton("Cactbot Preset (Mute Trials/Raids/Ultimates)"))
+        {
+            ZoneFilterEvaluator.ApplyCactbotDutyPreset(s);
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Clear Duty Filters"))
+        {
+            ZoneFilterEvaluator.ClearDutyFilters(s);
+            changed = true;
+        }
+
+        var muteHighEnd = s.MuteInHighEndDutiesOnly;
+        if (ImGui.Checkbox("Mute in High-End Duties (Extreme / Savage / Ultimate)", ref muteHighEnd))
+        {
+            s.MuteInHighEndDutiesOnly = muteHighEnd;
+            changed = true;
+        }
+
+        ImGui.TextUnformatted("Mute in:");
+        ImGui.SameLine();
+        var mOpen = s.MuteInOpenWorld;
+        if (ImGui.Checkbox("Open World", ref mOpen)) { s.MuteInOpenWorld = mOpen; changed = true; }
+        ImGui.SameLine();
+        var mDun = s.MuteInDungeons;
+        if (ImGui.Checkbox("Dungeons", ref mDun)) { s.MuteInDungeons = mDun; changed = true; }
+        ImGui.SameLine();
+        var mTri = s.MuteInTrials;
+        if (ImGui.Checkbox("Trials", ref mTri)) { s.MuteInTrials = mTri; changed = true; }
+        ImGui.SameLine();
+        var mRaid = s.MuteInRaids;
+        if (ImGui.Checkbox("Raids", ref mRaid)) { s.MuteInRaids = mRaid; changed = true; }
+
+        var mUlt = s.MuteInUltimates;
+        if (ImGui.Checkbox("Ultimates", ref mUlt)) { s.MuteInUltimates = mUlt; changed = true; }
+        ImGui.SameLine();
+        var mDeep = s.MuteInDeepAndVariantDungeons;
+        if (ImGui.Checkbox("Deep/Variant", ref mDeep)) { s.MuteInDeepAndVariantDungeons = mDeep; changed = true; }
+        ImGui.SameLine();
+        var mField = s.MuteInFieldOperations;
+        if (ImGui.Checkbox("Field Ops", ref mField)) { s.MuteInFieldOperations = mField; changed = true; }
+        ImGui.SameLine();
+        var mPvp = s.MuteInPvP;
+        if (ImGui.Checkbox("PvP", ref mPvp)) { s.MuteInPvP = mPvp; changed = true; }
+
+        if (s.MutedTerritoryIds.Count > 0)
+        {
+            using var tree = ImRaii.TreeNode($"Muted Zone IDs ({s.MutedTerritoryIds.Count})##MutedZones");
+            if (tree.Success)
+            {
+                uint? removeZoneId = null;
+                for (var i = 0; i < s.MutedTerritoryIds.Count; i++)
+                {
+                    var tid = s.MutedTerritoryIds[i];
+                    using (ImRaii.PushId(i))
+                    {
+                        ImGui.TextUnformatted($"Territory ID: {tid}");
+                        ImGui.SameLine();
+                        if (ImGui.SmallButton("X"))
+                        {
+                            removeZoneId = tid;
+                        }
+                    }
+                }
+
+                if (removeZoneId is uint toRemove)
+                {
+                    s.MutedTerritoryIds.Remove(toRemove);
+                    changed = true;
+                }
+            }
         }
 
         if (changed)
@@ -668,6 +803,13 @@ public sealed class ConfigWindow : Window, IDisposable
             changed = true;
         }
 
+        var sepMs = s.CalloutSeparationMilliseconds;
+        if (ImGui.SliderInt("Callout separation gap (ms)##TtsSeparation", ref sepMs, 0, 1500))
+        {
+            s.CalloutSeparationMilliseconds = sepMs;
+            changed = true;
+        }
+
         var diskCache = s.EnableDiskCache;
         if (ImGui.Checkbox("Enable disk audio cache (SHA-256 keyed)", ref diskCache))
         {
@@ -942,6 +1084,8 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             ImGui.SameLine();
             ImGui.Checkbox("Manual entry##GoogleManual", ref googleManualVoiceEntry);
+            ImGui.SameLine();
+            ImGui.Checkbox("Free-tier only##GoogleFreeOnly", ref googleFreeTierOnly);
         }
 
         if (!string.IsNullOrEmpty(fetchMsg))
@@ -1009,15 +1153,18 @@ public sealed class ConfigWindow : Window, IDisposable
 
             if (!ReferenceEquals(cachedGoogleVoicesRef, voicesSnapshot)
                 || !string.Equals(cachedGoogleLang, cfg.LanguageCode, StringComparison.Ordinal)
-                || !string.Equals(cachedGoogleFilter, googleVoiceFilter, StringComparison.Ordinal))
+                || !string.Equals(cachedGoogleFilter, googleVoiceFilter, StringComparison.Ordinal)
+                || cachedGoogleFreeTierOnly != googleFreeTierOnly)
             {
                 cachedGoogleVoicesRef = voicesSnapshot;
                 cachedGoogleLang = cfg.LanguageCode;
                 cachedGoogleFilter = googleVoiceFilter;
+                cachedGoogleFreeTierOnly = googleFreeTierOnly;
                 cachedFilteredGoogleVoices = GoogleCloudTtsProvider.FilterVoicesByLanguage(
                     voicesSnapshot,
                     cfg.LanguageCode,
-                    googleVoiceFilter);
+                    googleVoiceFilter,
+                    googleFreeTierOnly);
             }
 
             var matchedVoice = voicesSnapshot.FirstOrDefault(v =>
@@ -1070,6 +1217,72 @@ public sealed class ConfigWindow : Window, IDisposable
             if (ImGui.InputText("Voice Name", ref voice, 128)) { cfg.VoiceName = voice; changed = true; }
         }
 
+        var isGeminiVoice = GoogleCloudTtsProvider.RequiresModelName(cfg.VoiceName);
+        if (!string.IsNullOrWhiteSpace(cfg.VoiceName))
+        {
+            var pricing = GoogleCloudTtsProvider.GetPricingInfo(cfg.VoiceName, cfg.ModelName);
+            var pricingColor = !pricing.HasFreeTier || pricing.Family == "Studio"
+                ? new Vector4(1.0f, 0.82f, 0.40f, 1.0f)
+                : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
+            using (ImRaii.PushColor(ImGuiCol.Text, pricingColor))
+            {
+                ImGui.TextWrapped($"{pricing.Summary} (Ref. pricing; Google's voice API does not return live rates - verify on cloud.google.com/text-to-speech/pricing)");
+            }
+        }
+
+        if (isGeminiVoice)
+        {
+            var effectiveModel = string.IsNullOrWhiteSpace(cfg.ModelName)
+                ? GoogleCloudTtsProvider.DefaultGeminiModelName
+                : cfg.ModelName.Trim();
+            using (var modelCombo = ImRaii.Combo("Gemini Model", GoogleCloudTtsProvider.FormatGeminiModelOption(effectiveModel)))
+            {
+                if (modelCombo.Success)
+                {
+                    for (var i = 0; i < GoogleCloudTtsProvider.GeminiTtsModels.Count; i++)
+                    {
+                        var model = GoogleCloudTtsProvider.GeminiTtsModels[i];
+                        var isSelected = string.Equals(effectiveModel, model, StringComparison.OrdinalIgnoreCase);
+                        using (ImRaii.PushId(i))
+                        {
+                            if (ImGui.Selectable(GoogleCloudTtsProvider.FormatGeminiModelOption(model), isSelected))
+                            {
+                                cfg.ModelName = model;
+                                changed = true;
+                            }
+                        }
+
+                        if (isSelected)
+                        {
+                            ImGui.SetItemDefaultFocus();
+                        }
+                    }
+                }
+            }
+
+            var prompt = cfg.StylePrompt;
+            if (ImGui.InputText("Style Prompt (optional)##GooglePrompt", ref prompt, 256))
+            {
+                cfg.StylePrompt = prompt;
+                changed = true;
+            }
+
+            using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+            {
+                ImGui.TextWrapped("Gemini-TTS uses token billing (no free tier) and may require OAuth + roles/aiplatform.user if an API key is rejected.");
+            }
+
+            if (voicesSnapshot.Count > 0)
+            {
+                var freeEquiv = GoogleCloudTtsProvider.FindFreeTierEquivalentVoice(voicesSnapshot, cfg.LanguageCode, cfg.VoiceName);
+                if (freeEquiv is not null && ImGui.SmallButton($"Use {freeEquiv} instead (1M free/mo)"))
+                {
+                    cfg.VoiceName = freeEquiv;
+                    changed = true;
+                }
+            }
+        }
+
         var encIdx = string.Equals(cfg.AudioEncoding, "MP3", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         if (ImGui.Combo("Audio Encoding", ref encIdx, GoogleEncodings, GoogleEncodings.Length)) { cfg.AudioEncoding = GoogleEncodings[encIdx]; changed = true; }
         var rate = cfg.SpeakingRate;
@@ -1077,7 +1290,8 @@ public sealed class ConfigWindow : Window, IDisposable
         var pitch = cfg.Pitch;
         if (ImGui.SliderFloat("Pitch (semitones)", ref pitch, -20.0f, 20.0f, "%.1f")) { cfg.Pitch = pitch; changed = true; }
 
-        if ((cfg.VoiceName.Contains("Chirp", StringComparison.OrdinalIgnoreCase)
+        if ((isGeminiVoice
+             || cfg.VoiceName.Contains("Chirp", StringComparison.OrdinalIgnoreCase)
              || cfg.VoiceName.Contains("Journey", StringComparison.OrdinalIgnoreCase)
              || cfg.VoiceName.Contains("Studio", StringComparison.OrdinalIgnoreCase))
             && MathF.Abs(cfg.Pitch) >= 0.001f)
@@ -1088,7 +1302,98 @@ public sealed class ConfigWindow : Window, IDisposable
             }
         }
 
+        DrawGoogleCloudUsageSection(cfg);
+
         return changed;
+    }
+
+    private void DrawGoogleCloudUsageSection(GoogleCloudTtsConfig cfg)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var snapshot = googleUsageTracker.GetSnapshot();
+
+        ImGui.Spacing();
+        ImGui.TextUnformatted($"Monthly Usage Estimate ({snapshot.MonthKey} UTC)");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Reset##GoogleUsage"))
+        {
+            googleUsageTracker.ResetCurrentMonth();
+            snapshot = googleUsageTracker.GetSnapshot();
+        }
+
+        var activeTier = GoogleCloudUsageTracker.ClassifyTier(cfg.VoiceName, cfg.ModelName);
+        var activeUsage = snapshot.GetTier(activeTier);
+
+        if (activeUsage.HasFreeTier)
+        {
+            var barColor = activeUsage.FreeTierFraction switch
+            {
+                < 0.75f => new Vector4(0.26f, 0.68f, 0.45f, 1.0f),
+                < 0.95f => new Vector4(0.95f, 0.72f, 0.22f, 1.0f),
+                _ => new Vector4(0.92f, 0.30f, 0.28f, 1.0f),
+            };
+
+            var overlay = activeUsage.OverageCharacters > 0
+                ? string.Create(inv, $"{activeUsage.DisplayName}: {activeUsage.Characters:N0} / {activeUsage.FreeLimitCharacters:N0} (OVER by {activeUsage.OverageCharacters:N0} - est. ${activeUsage.EstimatedCostUsd:0.00})")
+                : string.Create(inv, $"{activeUsage.DisplayName}: {activeUsage.Characters:N0} / {activeUsage.FreeLimitCharacters:N0} free chars ({activeUsage.FreeTierPercent:0.##}%)");
+
+            using (ImRaii.PushColor(ImGuiCol.PlotHistogram, barColor))
+            {
+                ImGui.ProgressBar(activeUsage.FreeTierFraction, new Vector2(-1, 0), overlay);
+            }
+
+            ImGui.TextWrapped(string.Create(
+                inv,
+                $"{activeUsage.RemainingFreeCharacters:N0} free chars left | Est. month cost: ${snapshot.TotalEstimatedCostUsd:0.00} | Cache saved: {snapshot.CacheSavedRequests:N0} calls ({snapshot.CacheSavedCharacters:N0} chars)"));
+        }
+        else if (activeTier is GoogleCloudBillingTier.GeminiFlash or GoogleCloudBillingTier.GeminiPro)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1.0f, 0.82f, 0.40f, 1.0f)))
+            {
+                ImGui.TextWrapped(string.Create(
+                    inv,
+                    $"{activeUsage.DisplayName}: {activeUsage.Requests:N0} reqs (~{activeUsage.EstimatedInputTokens:N0} in / ~{activeUsage.EstimatedOutputAudioTokens:N0} audio out tok) - est. ${activeUsage.EstimatedCostUsd:0.00} (no free tier)."));
+            }
+
+            ImGui.TextWrapped(string.Create(
+                inv,
+                $"Est. month cost: ${snapshot.TotalEstimatedCostUsd:0.00} | Cache saved: {snapshot.CacheSavedRequests:N0} calls ({snapshot.CacheSavedCharacters:N0} chars)"));
+        }
+        else
+        {
+            ImGui.TextWrapped(string.Create(
+                inv,
+                $"{activeUsage.DisplayName}: {activeUsage.Characters:N0} chars ({activeUsage.Requests:N0} reqs) | Est. month cost: ${snapshot.TotalEstimatedCostUsd:0.00} | Cache saved: {snapshot.CacheSavedRequests:N0} calls"));
+        }
+
+        var hasOtherTierUsage = snapshot.Tiers.Values.Any(t => t.Tier != activeTier && t.Requests > 0);
+        if (hasOtherTierUsage)
+        {
+            using var tree = ImRaii.TreeNode("Breakdown by tier (this month)##GoogleUsageBreakdown");
+            if (tree.Success)
+            {
+                foreach (var tierUsage in snapshot.Tiers.Values.OrderBy(t => t.Tier))
+                {
+                    if (tierUsage.Requests <= 0)
+                    {
+                        continue;
+                    }
+
+                    var line = tierUsage.HasFreeTier
+                        ? string.Create(inv, $"{tierUsage.DisplayName}: {tierUsage.Characters:N0} / {tierUsage.FreeLimitCharacters:N0} chars ({tierUsage.FreeTierPercent:0.##}%, {tierUsage.Requests:N0} reqs) - est. ${tierUsage.EstimatedCostUsd:0.00}")
+                        : tierUsage.Tier is GoogleCloudBillingTier.GeminiFlash or GoogleCloudBillingTier.GeminiPro
+                            ? string.Create(inv, $"{tierUsage.DisplayName}: {tierUsage.Requests:N0} reqs (~{tierUsage.EstimatedInputTokens:N0} in / ~{tierUsage.EstimatedOutputAudioTokens:N0} audio out tok) - est. ${tierUsage.EstimatedCostUsd:0.00}")
+                            : string.Create(inv, $"{tierUsage.DisplayName}: {tierUsage.Characters:N0} chars ({tierUsage.Requests:N0} reqs)");
+
+                    ImGui.TextWrapped(line);
+                }
+            }
+        }
+
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+        {
+            ImGui.TextWrapped("Local Siren estimate only (excludes other apps on this GCP project; resets monthly UTC).");
+        }
     }
 
     private void CancelAndClearGoogleVoices()
@@ -1276,6 +1581,181 @@ public sealed class ConfigWindow : Window, IDisposable
         if (ImGui.SliderFloat("Background opacity", ref opacity, 0.1f, 1.0f, "%.2f")) { s.OverlayOpacity = opacity; changed = true; }
         var maxBars = s.OverlayMaxBars;
         if (ImGui.SliderInt("Max simultaneous bars", ref maxBars, 1, 12)) { s.OverlayMaxBars = maxBars; changed = true; }
+
+        if (changed)
+        {
+            saveConfig();
+        }
+    }
+
+    private void DrawCactbotTab(SirenSettings s)
+    {
+        var cfg = s.CactbotBridge;
+        var changed = false;
+
+        ImGui.TextWrapped("Routes Cactbot Raidboss TTS (via Options.TransformTts) into Siren so Cactbot shares your configured TTS voice, volume/output device, speech queue, disk cache, and monthly usage estimate.");
+        ImGui.Spacing();
+
+        var bridgeEnabled = cfg.Enabled;
+        if (ImGui.Checkbox("Enable local Cactbot TTS bridge (127.0.0.1 only)", ref bridgeEnabled))
+        {
+            cfg.Enabled = bridgeEnabled;
+            if (bridgeEnabled && string.IsNullOrWhiteSpace(cfg.AuthToken))
+            {
+                cfg.AuthToken = CactbotTtsBridgeServer.GenerateAuthToken();
+            }
+
+            saveConfig();
+            applyCactbotBridge();
+        }
+
+        if (cactbotBridge.IsListening)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(0.38f, 0.88f, 0.56f, 1.0f)))
+            {
+                ImGui.TextWrapped($"Listening on 127.0.0.1:{cactbotBridge.BoundPort} (received {cactbotBridge.ReceivedCount} callouts)");
+            }
+        }
+        else if (!string.IsNullOrEmpty(cactbotBridge.LastError))
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1.0f, 0.45f, 0.40f, 1.0f)))
+            {
+                ImGui.TextWrapped($"Bridge error: {TextSanitizer.SanitizeText(cactbotBridge.LastError)}");
+            }
+        }
+        else
+        {
+            ImGui.TextDisabled("Bridge stopped.");
+        }
+
+        var port = cfg.Port;
+        ImGui.SetNextItemWidth(160);
+        if (ImGui.InputInt("Port (1024-65535)##CactbotPort", ref port))
+        {
+            cfg.Port = Math.Clamp(port, CactbotTtsBridgeServer.MinPort, CactbotTtsBridgeServer.MaxPort);
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Apply / Restart##CactbotBridge"))
+        {
+            saveConfig();
+            applyCactbotBridge();
+            cactbotCopyMessage = cfg.Enabled && cactbotBridge.IsListening
+                ? $"Bridge restarted on 127.0.0.1:{cactbotBridge.BoundPort}."
+                : string.Empty;
+        }
+
+        var extraOrigin = cfg.ExtraAllowedOrigin;
+        if (ImGui.InputText("Extra allowed origin (optional)##CactbotOrigin", ref extraOrigin, 256))
+        {
+            cfg.ExtraAllowedOrigin = extraOrigin.Trim();
+            changed = true;
+        }
+
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+        {
+            ImGui.TextWrapped("Allowed by default: overlayplugin.github.io, quisquous.github.io, localhost / 127.0.0.1, and file:// overlays (Origin: null). Click Apply / Restart after changing port or origin.");
+        }
+
+        var hasToken = !string.IsNullOrWhiteSpace(cfg.AuthToken);
+        using (ImRaii.Disabled(!hasToken))
+        {
+            if (ImGui.Button("Copy raidboss.js Snippet"))
+            {
+                var snippet = CactbotTtsBridgeServer.BuildRaidbossUserScript(cfg.Port, cfg.AuthToken);
+                ImGui.SetClipboardText(snippet);
+                cactbotCopyMessage = "Copied raidboss.js snippet to clipboard (includes your private local token).";
+            }
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Regenerate Token"))
+        {
+            cfg.AuthToken = CactbotTtsBridgeServer.GenerateAuthToken();
+            saveConfig();
+            applyCactbotBridge();
+            cactbotCopyMessage = "Generated a new bridge token. Copy and update cactbot_user/raidboss.js.";
+        }
+
+        if (!string.IsNullOrEmpty(cactbotCopyMessage))
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(0.38f, 0.88f, 0.56f, 1.0f)))
+            {
+                ImGui.TextWrapped(cactbotCopyMessage);
+            }
+        }
+
+        var preview = CactbotTtsBridgeServer.BuildRedactedScriptPreview(cfg.Port);
+        var previewBytes = Encoding.UTF8.GetBytes(preview + "\0");
+        ImGui.TextDisabled("Preview (token hidden; stored encrypted in siren.secrets.json):");
+        ImGui.InputTextMultiline("##CactbotSnippetPreview", previewBytes, new Vector2(-1, 155), ImGuiInputTextFlags.ReadOnly);
+
+        ImGui.Spacing();
+        ImGui.TextUnformatted("Setup Checklist");
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+        {
+            ImGui.TextWrapped("1. Save the copied snippet to: <IINACT config dir>\\cactbot_user\\raidboss.js (append if you already have a raidboss.js).");
+            ImGui.TextWrapped("2. Keep 'Force Google TTS' UNCHECKED in IINACT's Text to Speech tab so returning '' silences IINACT's built-in TTS.");
+            ImGui.TextWrapped("3. Set Cactbot Raidboss 'Default alert output' to 'Text and TTS' or 'TTS Only', then reload your overlay.");
+            ImGui.TextWrapped("4. When this bridge is enabled, Siren automatically serializes speech and prioritizes Cactbot callouts over enemy cast-bar callouts.");
+        }
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("Priority, Separation & Timing");
+        ImGui.TextDisabled("Cactbot callouts always take priority over Siren cast-bar callouts.");
+
+        var preempt = cfg.PreemptCastCallouts;
+        if (ImGui.Checkbox("Preempt playing cast-bar callouts when Cactbot speaks", ref preempt))
+        {
+            cfg.PreemptCastCallouts = preempt;
+            changed = true;
+        }
+
+        var leadDelayMs = cfg.CastLeadDelayMilliseconds;
+        if (ImGui.SliderInt("Cast-bar yield delay when bridge is active (ms)##CactbotLeadDelay", ref leadDelayMs, 0, 1000))
+        {
+            cfg.CastLeadDelayMilliseconds = leadDelayMs;
+            changed = true;
+        }
+
+        var sepMs = s.CalloutSeparationMilliseconds;
+        if (ImGui.SliderInt("Callout separation gap (ms)##CactbotSeparation", ref sepMs, 0, 1500))
+        {
+            s.CalloutSeparationMilliseconds = sepMs;
+            changed = true;
+        }
+
+        var minRemainSec = s.MinRemainingCastSecondsToSpeak;
+        if (ImGui.SliderFloat("Drop delayed cast callout if less than (seconds) remain##CactbotMinRemain", ref minRemainSec, 0.0f, 5.0f, "%.2fs"))
+        {
+            s.MinRemainingCastSecondsToSpeak = minRemainSec;
+            changed = true;
+        }
+
+        var suppress = cfg.SuppressCastCalloutsWhileCactbotActive;
+        if (ImGui.Checkbox("Hard-suppress Siren cast callouts right after Cactbot speaks (skip instead of queuing)", ref suppress))
+        {
+            cfg.SuppressCastCalloutsWhileCactbotActive = suppress;
+            changed = true;
+        }
+
+        if (cfg.SuppressCastCalloutsWhileCactbotActive)
+        {
+            var windowMs = cfg.CactbotSuppressWindowMilliseconds;
+            if (ImGui.SliderInt("Suppression window (ms)##CactbotSuppress", ref windowMs, 0, 15000))
+            {
+                cfg.CactbotSuppressWindowMilliseconds = windowMs;
+                changed = true;
+            }
+        }
+
+        if (ImGui.Button("Apply Cactbot Duty Preset (Mute Trials / Raids / Ultimates)"))
+        {
+            ZoneFilterEvaluator.ApplyCactbotDutyPreset(s);
+            changed = true;
+            cactbotCopyMessage = "Muted Siren enemy-cast callouts in Trials, Raids, and Ultimates (Open World & Dungeons stay active).";
+        }
 
         if (changed)
         {

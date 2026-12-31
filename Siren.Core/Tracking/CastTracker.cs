@@ -15,6 +15,7 @@ public sealed class CastTracker
     private readonly Dictionary<(uint EntityId, uint ActionId), DateTimeOffset> lastAnnounced = [];
     private readonly LinkedList<CastAnnouncementEvent> recentCasts = [];
     private readonly List<ActiveCastState> activeCasts = [];
+    private volatile ActiveCastState[] activeCastsSnapshot = [];
 
     public CastTracker(CalloutFormatter? formatter = null)
     {
@@ -25,11 +26,27 @@ public sealed class CastTracker
 
     public IReadOnlyCollection<CastAnnouncementEvent> RecentCasts => recentCasts;
 
+    public bool IsCastStillActive(uint entityId, uint actionId, float minRemainingSeconds)
+    {
+        var snapshot = activeCastsSnapshot;
+        for (var i = 0; i < snapshot.Length; i++)
+        {
+            var cast = snapshot[i];
+            if (cast.EntityId == entityId && cast.ActionId == actionId)
+            {
+                return cast.RemainingSeconds >= minRemainingSeconds;
+            }
+        }
+
+        return false;
+    }
+
     public void Reset()
     {
         states.Clear();
         lastAnnounced.Clear();
         activeCasts.Clear();
+        activeCastsSnapshot = [];
     }
 
     public void ClearRecentCasts() => recentCasts.Clear();
@@ -37,7 +54,8 @@ public sealed class CastTracker
     public IReadOnlyList<CastAnnouncementEvent> Update(
         IReadOnlyList<CastSnapshot> frameSnapshots,
         SirenSettings settings,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc,
+        DateTimeOffset? lastExternalTtsUtc = null)
     {
         ArgumentNullException.ThrowIfNull(frameSnapshots);
         ArgumentNullException.ThrowIfNull(settings);
@@ -94,6 +112,18 @@ public sealed class CastTracker
 
                 if (isNewCast && settings.Enabled && snap.TotalCastTime >= settings.MinCastTimeSeconds)
                 {
+                    if (settings.AnnounceInterruptibleOnly && !snap.IsInterruptible)
+                    {
+                        states[snap.EntityId] = new EntityCastState
+                        {
+                            WasCasting = isValidCast,
+                            LastActionId = snap.ActionId,
+                            LastCurrentCastTime = snap.CurrentCastTime,
+                            LastSeenUtc = nowUtc,
+                        };
+                        continue;
+                    }
+
                     var key = (snap.EntityId, snap.ActionId);
                     var withinDebounce = debounce > TimeSpan.Zero
                                          && lastAnnounced.TryGetValue(key, out var previousTime)
@@ -102,18 +132,39 @@ public sealed class CastTracker
                     if (!withinDebounce)
                     {
                         lastAnnounced[key] = nowUtc;
-                        var formatResult = formatter.Format(snap, settings);
-                        var ev = new CastAnnouncementEvent(
-                            snap with
-                            {
-                                CasterName = TextSanitizer.SanitizeText(snap.CasterName),
-                                ActionName = TextSanitizer.SanitizeText(snap.ActionName),
-                                CastTargetName = snap.CastTargetName is null ? null : TextSanitizer.SanitizeText(snap.CastTargetName),
-                            },
-                            formatResult.Text,
-                            nowUtc,
-                            formatResult.IsMuted,
-                            formatResult.MuteReason);
+                        var suppressedByCactbot = settings.CactbotBridge.SuppressCastCalloutsWhileCactbotActive
+                                                  && settings.CactbotBridge.CactbotSuppressWindowMilliseconds > 0
+                                                  && lastExternalTtsUtc is DateTimeOffset extTime
+                                                  && (nowUtc - extTime).TotalMilliseconds >= 0
+                                                  && (nowUtc - extTime).TotalMilliseconds < settings.CactbotBridge.CactbotSuppressWindowMilliseconds;
+
+                        CastAnnouncementEvent ev;
+                        var sanitizedSnap = snap with
+                        {
+                            CasterName = TextSanitizer.SanitizeText(snap.CasterName),
+                            ActionName = TextSanitizer.SanitizeText(snap.ActionName),
+                            CastTargetName = snap.CastTargetName is null ? null : TextSanitizer.SanitizeText(snap.CastTargetName),
+                        };
+
+                        if (suppressedByCactbot)
+                        {
+                            ev = new CastAnnouncementEvent(
+                                sanitizedSnap,
+                                string.Empty,
+                                nowUtc,
+                                WasMuted: true,
+                                MuteReason: "Cactbot active");
+                        }
+                        else
+                        {
+                            var formatResult = formatter.Format(snap, settings);
+                            ev = new CastAnnouncementEvent(
+                                sanitizedSnap,
+                                formatResult.Text,
+                                nowUtc,
+                                formatResult.IsMuted,
+                                formatResult.MuteReason);
+                        }
 
                         emitted.Add(ev);
                         RecordRecent(ev);
@@ -134,6 +185,7 @@ public sealed class CastTracker
         PruneExpired(nowUtc);
 
         activeCasts.Sort(CompareActiveCasts);
+        activeCastsSnapshot = activeCasts.Count == 0 ? [] : [.. activeCasts];
         return emitted;
     }
 

@@ -56,6 +56,8 @@ public sealed class GoogleCloudTtsConfig
     public string BearerToken { get; set; } = string.Empty;
     public string LanguageCode { get; set; } = "en-US";
     public string VoiceName { get; set; } = "en-US-Neural2-F";
+    public string ModelName { get; set; } = "gemini-2.5-flash-tts";
+    public string StylePrompt { get; set; } = string.Empty;
     public string AudioEncoding { get; set; } = "LINEAR16";
     public float SpeakingRate { get; set; } = 1.0f;
     public float Pitch { get; set; } = 0.0f;
@@ -96,13 +98,39 @@ public sealed class ElevenLabsTtsConfig
     public float Speed { get; set; } = 1.0f;
 }
 
+public sealed class CactbotBridgeConfig
+{
+    public bool Enabled { get; set; }
+    public int Port { get; set; } = 47621;
+    public string AuthToken { get; set; } = string.Empty;
+    public string ExtraAllowedOrigin { get; set; } = string.Empty;
+    public bool PreemptCastCallouts { get; set; } = true;
+    public int CastLeadDelayMilliseconds { get; set; } = 150;
+    public bool SuppressCastCalloutsWhileCactbotActive { get; set; }
+    public int CactbotSuppressWindowMilliseconds { get; set; } = 2500;
+}
+
 public sealed class SirenSettings
 {
     // General tracking
     public bool Enabled { get; set; } = true;
     public bool CombatOnly { get; set; }
+    public bool AnnounceInterruptibleOnly { get; set; }
     public float MinCastTimeSeconds { get; set; }
+    public float MinRemainingCastSecondsToSpeak { get; set; } = 0.75f;
     public int DebounceMilliseconds { get; set; } = 350;
+
+    // Duty & zone filters
+    public bool MuteInOpenWorld { get; set; }
+    public bool MuteInDungeons { get; set; }
+    public bool MuteInTrials { get; set; }
+    public bool MuteInRaids { get; set; }
+    public bool MuteInUltimates { get; set; }
+    public bool MuteInDeepAndVariantDungeons { get; set; }
+    public bool MuteInFieldOperations { get; set; }
+    public bool MuteInPvP { get; set; }
+    public bool MuteInHighEndDutiesOnly { get; set; }
+    public List<uint> MutedTerritoryIds { get; set; } = [];
 
     // Sources
     public bool WatchTarget { get; set; } = true;
@@ -136,12 +164,14 @@ public sealed class SirenSettings
     public int OutputDeviceNumber { get; set; } = -1;
     public float Volume { get; set; } = 1.0f;
     public bool QueueSpeech { get; set; }
+    public int CalloutSeparationMilliseconds { get; set; } = 350;
     public bool EnableDiskCache { get; set; } = true;
     public int MaxDiskCacheMegabytes { get; set; } = 100;
     public int RequestTimeoutSeconds { get; set; } = 15;
 
-    // IPC
+    // IPC & Cactbot / IINACT bridge
     public bool EnableIpc { get; set; } = true;
+    public CactbotBridgeConfig CactbotBridge { get; set; } = new();
 
     // Optional lightweight ImGui overlay (OFF by default since user uses IINACT)
     public bool OverlayEnabled { get; set; }
@@ -158,8 +188,20 @@ public sealed class SirenSettings
     {
         Enabled = Enabled,
         CombatOnly = CombatOnly,
+        AnnounceInterruptibleOnly = AnnounceInterruptibleOnly,
         MinCastTimeSeconds = MinCastTimeSeconds,
+        MinRemainingCastSecondsToSpeak = MinRemainingCastSecondsToSpeak,
         DebounceMilliseconds = DebounceMilliseconds,
+        MuteInOpenWorld = MuteInOpenWorld,
+        MuteInDungeons = MuteInDungeons,
+        MuteInTrials = MuteInTrials,
+        MuteInRaids = MuteInRaids,
+        MuteInUltimates = MuteInUltimates,
+        MuteInDeepAndVariantDungeons = MuteInDeepAndVariantDungeons,
+        MuteInFieldOperations = MuteInFieldOperations,
+        MuteInPvP = MuteInPvP,
+        MuteInHighEndDutiesOnly = MuteInHighEndDutiesOnly,
+        MutedTerritoryIds = [.. MutedTerritoryIds],
         WatchTarget = WatchTarget,
         WatchFocusTarget = WatchFocusTarget,
         WatchTargetOfTarget = WatchTargetOfTarget,
@@ -211,6 +253,8 @@ public sealed class SirenSettings
             BearerToken = GoogleCloud.BearerToken,
             LanguageCode = GoogleCloud.LanguageCode,
             VoiceName = GoogleCloud.VoiceName,
+            ModelName = GoogleCloud.ModelName,
+            StylePrompt = GoogleCloud.StylePrompt,
             AudioEncoding = GoogleCloud.AudioEncoding,
             SpeakingRate = GoogleCloud.SpeakingRate,
             Pitch = GoogleCloud.Pitch,
@@ -250,10 +294,22 @@ public sealed class SirenSettings
         OutputDeviceNumber = OutputDeviceNumber,
         Volume = Volume,
         QueueSpeech = QueueSpeech,
+        CalloutSeparationMilliseconds = CalloutSeparationMilliseconds,
         EnableDiskCache = EnableDiskCache,
         MaxDiskCacheMegabytes = MaxDiskCacheMegabytes,
         RequestTimeoutSeconds = RequestTimeoutSeconds,
         EnableIpc = EnableIpc,
+        CactbotBridge = new CactbotBridgeConfig
+        {
+            Enabled = CactbotBridge.Enabled,
+            Port = CactbotBridge.Port,
+            AuthToken = CactbotBridge.AuthToken,
+            ExtraAllowedOrigin = CactbotBridge.ExtraAllowedOrigin,
+            PreemptCastCallouts = CactbotBridge.PreemptCastCallouts,
+            CastLeadDelayMilliseconds = CactbotBridge.CastLeadDelayMilliseconds,
+            SuppressCastCalloutsWhileCactbotActive = CactbotBridge.SuppressCastCalloutsWhileCactbotActive,
+            CactbotSuppressWindowMilliseconds = CactbotBridge.CactbotSuppressWindowMilliseconds,
+        },
         OverlayEnabled = OverlayEnabled,
         OverlayLocked = OverlayLocked,
         OverlayPreviewDummy = OverlayPreviewDummy,
@@ -276,6 +332,7 @@ public sealed class SirenSettings
         copy.AmazonPolly.SessionToken = string.Empty;
         copy.AzureSpeech.SubscriptionKey = string.Empty;
         copy.ElevenLabs.ApiKey = string.Empty;
+        copy.CactbotBridge.AuthToken = string.Empty;
         return copy;
     }
 }
