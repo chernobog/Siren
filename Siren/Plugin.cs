@@ -38,6 +38,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly DalamudCastSource castSource;
     private readonly HttpClient httpClient;
     private readonly WaveOutAudioPlayer audioPlayer;
+    private readonly GoogleCloudUsageTracker usageTracker;
     private readonly TtsOrchestrator orchestrator;
     private readonly SirenIpc ipc;
     private readonly CancellationTokenSource shutdownCts = new();
@@ -72,7 +73,18 @@ public sealed class Plugin : IDalamudPlugin
         var cacheDir = Path.Combine(configDir, "tts-cache");
         var diskCache = new AudioDiskCache(cacheDir);
         audioPlayer = new WaveOutAudioPlayer();
-        orchestrator = new TtsOrchestrator(providers, diskCache, audioPlayer);
+
+        try
+        {
+            usageTracker = new GoogleCloudUsageTracker(configDir);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Log.Warning("Refusing to load/persist siren.usage.json (using in-memory tracker): {Message}", TextSanitizer.SanitizeText(ex.Message));
+            usageTracker = new GoogleCloudUsageTracker();
+        }
+
+        orchestrator = new TtsOrchestrator(providers, diskCache, audioPlayer, usageTracker);
 
         ipc = new SirenIpc(
             PluginInterface,
@@ -88,6 +100,7 @@ public sealed class Plugin : IDalamudPlugin
             audioPlayer,
             voicevoxProvider,
             googleCloudProvider,
+            usageTracker,
             QueueSpeak,
             () => lastStatus,
             msg => lastStatus = msg);
@@ -131,6 +144,7 @@ public sealed class Plugin : IDalamudPlugin
         configWindow.Dispose();
         overlayWindow.Dispose();
         orchestrator.Dispose();
+        usageTracker.Dispose();
         audioPlayer.Dispose();
         httpClient.Dispose();
         shutdownCts.Dispose();

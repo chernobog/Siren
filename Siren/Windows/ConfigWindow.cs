@@ -39,6 +39,7 @@ public sealed class ConfigWindow : Window, IDisposable
     private readonly IAudioPlayer audioPlayer;
     private readonly VoicevoxTtsProvider voicevoxProvider;
     private readonly GoogleCloudTtsProvider googleCloudProvider;
+    private readonly GoogleCloudUsageTracker googleUsageTracker;
     private readonly Action<string> speakCallback;
     private readonly Func<string?> getLastStatus;
     private readonly Action<string> setStatus;
@@ -82,6 +83,7 @@ public sealed class ConfigWindow : Window, IDisposable
         IAudioPlayer audioPlayer,
         VoicevoxTtsProvider voicevoxProvider,
         GoogleCloudTtsProvider googleCloudProvider,
+        GoogleCloudUsageTracker googleUsageTracker,
         Action<string> speakCallback,
         Func<string?> getLastStatus,
         Action<string> setStatus)
@@ -94,6 +96,7 @@ public sealed class ConfigWindow : Window, IDisposable
         this.audioPlayer = audioPlayer;
         this.voicevoxProvider = voicevoxProvider;
         this.googleCloudProvider = googleCloudProvider;
+        this.googleUsageTracker = googleUsageTracker;
         this.speakCallback = speakCallback;
         this.getLastStatus = getLastStatus;
         this.setStatus = setStatus;
@@ -1162,7 +1165,98 @@ public sealed class ConfigWindow : Window, IDisposable
             }
         }
 
+        DrawGoogleCloudUsageSection(cfg);
+
         return changed;
+    }
+
+    private void DrawGoogleCloudUsageSection(GoogleCloudTtsConfig cfg)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var snapshot = googleUsageTracker.GetSnapshot();
+
+        ImGui.Spacing();
+        ImGui.TextUnformatted($"Monthly Usage Estimate ({snapshot.MonthKey} UTC)");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Reset##GoogleUsage"))
+        {
+            googleUsageTracker.ResetCurrentMonth();
+            snapshot = googleUsageTracker.GetSnapshot();
+        }
+
+        var activeTier = GoogleCloudUsageTracker.ClassifyTier(cfg.VoiceName, cfg.ModelName);
+        var activeUsage = snapshot.GetTier(activeTier);
+
+        if (activeUsage.HasFreeTier)
+        {
+            var barColor = activeUsage.FreeTierFraction switch
+            {
+                < 0.75f => new Vector4(0.26f, 0.68f, 0.45f, 1.0f),
+                < 0.95f => new Vector4(0.95f, 0.72f, 0.22f, 1.0f),
+                _ => new Vector4(0.92f, 0.30f, 0.28f, 1.0f),
+            };
+
+            var overlay = activeUsage.OverageCharacters > 0
+                ? string.Create(inv, $"{activeUsage.DisplayName}: {activeUsage.Characters:N0} / {activeUsage.FreeLimitCharacters:N0} (OVER by {activeUsage.OverageCharacters:N0} - est. ${activeUsage.EstimatedCostUsd:0.00})")
+                : string.Create(inv, $"{activeUsage.DisplayName}: {activeUsage.Characters:N0} / {activeUsage.FreeLimitCharacters:N0} free chars ({activeUsage.FreeTierPercent:0.##}%)");
+
+            using (ImRaii.PushColor(ImGuiCol.PlotHistogram, barColor))
+            {
+                ImGui.ProgressBar(activeUsage.FreeTierFraction, new Vector2(-1, 0), overlay);
+            }
+
+            ImGui.TextWrapped(string.Create(
+                inv,
+                $"{activeUsage.RemainingFreeCharacters:N0} free chars left | Est. month cost: ${snapshot.TotalEstimatedCostUsd:0.00} | Cache saved: {snapshot.CacheSavedRequests:N0} calls ({snapshot.CacheSavedCharacters:N0} chars)"));
+        }
+        else if (activeTier is GoogleCloudBillingTier.GeminiFlash or GoogleCloudBillingTier.GeminiPro)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1.0f, 0.82f, 0.40f, 1.0f)))
+            {
+                ImGui.TextWrapped(string.Create(
+                    inv,
+                    $"{activeUsage.DisplayName}: {activeUsage.Requests:N0} reqs (~{activeUsage.EstimatedInputTokens:N0} in / ~{activeUsage.EstimatedOutputAudioTokens:N0} audio out tok) - est. ${activeUsage.EstimatedCostUsd:0.00} (no free tier)."));
+            }
+
+            ImGui.TextWrapped(string.Create(
+                inv,
+                $"Est. month cost: ${snapshot.TotalEstimatedCostUsd:0.00} | Cache saved: {snapshot.CacheSavedRequests:N0} calls ({snapshot.CacheSavedCharacters:N0} chars)"));
+        }
+        else
+        {
+            ImGui.TextWrapped(string.Create(
+                inv,
+                $"{activeUsage.DisplayName}: {activeUsage.Characters:N0} chars ({activeUsage.Requests:N0} reqs) | Est. month cost: ${snapshot.TotalEstimatedCostUsd:0.00} | Cache saved: {snapshot.CacheSavedRequests:N0} calls"));
+        }
+
+        var hasOtherTierUsage = snapshot.Tiers.Values.Any(t => t.Tier != activeTier && t.Requests > 0);
+        if (hasOtherTierUsage)
+        {
+            using var tree = ImRaii.TreeNode("Breakdown by tier (this month)##GoogleUsageBreakdown");
+            if (tree.Success)
+            {
+                foreach (var tierUsage in snapshot.Tiers.Values.OrderBy(t => t.Tier))
+                {
+                    if (tierUsage.Requests <= 0)
+                    {
+                        continue;
+                    }
+
+                    var line = tierUsage.HasFreeTier
+                        ? string.Create(inv, $"{tierUsage.DisplayName}: {tierUsage.Characters:N0} / {tierUsage.FreeLimitCharacters:N0} chars ({tierUsage.FreeTierPercent:0.##}%, {tierUsage.Requests:N0} reqs) - est. ${tierUsage.EstimatedCostUsd:0.00}")
+                        : tierUsage.Tier is GoogleCloudBillingTier.GeminiFlash or GoogleCloudBillingTier.GeminiPro
+                            ? string.Create(inv, $"{tierUsage.DisplayName}: {tierUsage.Requests:N0} reqs (~{tierUsage.EstimatedInputTokens:N0} in / ~{tierUsage.EstimatedOutputAudioTokens:N0} audio out tok) - est. ${tierUsage.EstimatedCostUsd:0.00}")
+                            : string.Create(inv, $"{tierUsage.DisplayName}: {tierUsage.Characters:N0} chars ({tierUsage.Requests:N0} reqs)");
+
+                    ImGui.TextWrapped(line);
+                }
+            }
+        }
+
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+        {
+            ImGui.TextWrapped("Local Siren estimate only (excludes other apps on this GCP project; resets monthly UTC).");
+        }
     }
 
     private void CancelAndClearGoogleVoices()

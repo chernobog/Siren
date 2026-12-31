@@ -12,6 +12,7 @@ public sealed class TtsOrchestrator : IDisposable
     private readonly IReadOnlyDictionary<TtsProviderType, ITtsProvider> providers;
     private readonly AudioDiskCache diskCache;
     private readonly IAudioPlayer audioPlayer;
+    private readonly ITtsUsageObserver? usageObserver;
     private readonly ConcurrentDictionary<string, Task<AudioPayload>> inFlight = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim synthesisGate = new(MaxConcurrentSyntheses, MaxConcurrentSyntheses);
     private readonly CancellationTokenSource shutdownCts = new();
@@ -20,12 +21,14 @@ public sealed class TtsOrchestrator : IDisposable
     public TtsOrchestrator(
         IEnumerable<ITtsProvider> providers,
         AudioDiskCache diskCache,
-        IAudioPlayer audioPlayer)
+        IAudioPlayer audioPlayer,
+        ITtsUsageObserver? usageObserver = null)
     {
         ArgumentNullException.ThrowIfNull(providers);
         this.providers = providers.ToDictionary(p => p.Type);
         this.diskCache = diskCache ?? throw new ArgumentNullException(nameof(diskCache));
         this.audioPlayer = audioPlayer ?? throw new ArgumentNullException(nameof(audioPlayer));
+        this.usageObserver = usageObserver;
     }
 
     public ITtsProvider GetActiveProvider(TtsProviderType providerType)
@@ -66,6 +69,7 @@ public sealed class TtsOrchestrator : IDisposable
             var cached = await diskCache.TryGetAsync(providerId, cacheKey, text, ct).ConfigureAwait(false);
             if (cached is not null)
             {
+                NotifyCacheHit(provider.Type, text, settings);
                 return cached;
             }
         }
@@ -136,6 +140,7 @@ public sealed class TtsOrchestrator : IDisposable
                 try
                 {
                     var payload = await provider.SynthesizeAsync(text, settings, linkedCts.Token).ConfigureAwait(false);
+                    NotifySynthesisCompleted(provider.Type, text, settings, payload);
 
                     if (settings.EnableDiskCache)
                     {
@@ -160,6 +165,40 @@ public sealed class TtsOrchestrator : IDisposable
         finally
         {
             inFlight.TryRemove(dedupKey, out _);
+        }
+    }
+
+    private void NotifySynthesisCompleted(TtsProviderType provider, string text, SirenSettings settings, AudioPayload payload)
+    {
+        if (usageObserver is null)
+        {
+            return;
+        }
+
+        try
+        {
+            usageObserver.OnSynthesisCompleted(provider, text, settings, payload);
+        }
+        catch
+        {
+            // Never let usage tracking disrupt TTS synthesis or playback.
+        }
+    }
+
+    private void NotifyCacheHit(TtsProviderType provider, string text, SirenSettings settings)
+    {
+        if (usageObserver is null)
+        {
+            return;
+        }
+
+        try
+        {
+            usageObserver.OnCacheHit(provider, text, settings);
+        }
+        catch
+        {
+            // Never let usage tracking disrupt cached audio playback.
         }
     }
 }
