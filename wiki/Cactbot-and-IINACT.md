@@ -10,6 +10,11 @@ Open `/siren` and switch to the **Cactbot / IINACT** tab:
 2. Click **Install / Update `raidboss.js`**.
 3. In IINACT's **Text to Speech** tab, keep **Force Google TTS** unchecked so returning `''` silences IINACT's built-in TTS.
 4. In Cactbot Raidboss settings, set **Default alert output** to **Text and TTS** or **TTS Only**, then reload your Cactbot overlay.
+5. **If using Browsingway:** make sure you are on **Browsingway 2.x** (if only `1.7.2` is installed, opt into testing builds in `/xlplugins` → **Installed Plugins → All** → right-click **Browsingway** → **Receive plugin testing versions**) and append `&SIREN_URL=http://127.0.0.1:47621` (matching your Siren bridge port) to your Raidboss Alerts overlay URL:
+   ```text
+   http://proxy.iinact.com/overlay/cactbot/ui/raidboss/raidboss.html?alerts=1&timeline=0&OVERLAY_WS=ws://127.0.0.1:10501/ws&SIREN_URL=http://127.0.0.1:47621
+   ```
+   *(Cactbot ignores unknown query parameters; Browsingway 2 reads URLs from the query string into Chromium's `--ip-address-space-overrides` allowlist so `http://proxy.iinact.com` can reach `127.0.0.1:47621`.)*
 
 ### How Auto-Detection Works
 
@@ -63,3 +68,4 @@ In the **Tracking** tab (or via the quick preset in **Cactbot / IINACT**):
 1. **Blocked overlay origin (`403 origin_forbidden`):** Siren allows `proxy.iinact.com`, `overlayplugin.github.io`, and `quisquous.github.io` (both `http://` and `https://`), plus `localhost`, `127.0.0.1`, and `file://` (`Origin: null`) by default. If you load Cactbot from another host, Siren displays the rejected request and origin right beneath the `Listening on 127.0.0.1:...` line—paste that origin into **Extra allowed origin (optional)** and click **Apply / Restart**.
 2. **Token mismatch (`401 unauthorized`):** If you regenerated your token or updated Siren, click **Install / Update `raidboss.js`** and reload your Cactbot overlay.
 3. **Browser/webview console warnings:** Siren's generated `raidboss.js` logs `[Siren TTS]` warnings to the overlay's DevTools console whenever a request returns a non-OK HTTP status or fails at the network layer (for example, if a strict overlay runner blocks `http://127.0.0.1` loopback requests from an `https://` page).
+4. **Browsingway `Preflight` stuck `(pending)` indefinitely:** Browsingway `1.7.2` ships Chromium 143 without a Local Network Access permission handler or `--ip-address-space-overrides`, so `fetch()` from `http://proxy.iinact.com` to `127.0.0.1:47621` hangs forever. Update to **Browsingway 2.x** and append `&SIREN_URL=http://127.0.0.1:<port>` to your Raidboss Alerts overlay URL (see step 5 above).

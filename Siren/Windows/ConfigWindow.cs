@@ -1938,6 +1938,7 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextWrapped("2. Keep 'Force Google TTS' UNCHECKED in IINACT's Text to Speech tab so returning '' silences IINACT's built-in TTS.");
             ImGui.TextWrapped("3. Set Cactbot Raidboss 'Default alert output' to 'Text and TTS' or 'TTS Only', then reload your Cactbot overlay.");
             ImGui.TextWrapped("4. When this bridge is enabled, Siren automatically serializes speech and prioritizes Cactbot callouts over enemy cast-bar callouts.");
+            ImGui.TextWrapped($"5. Browsingway users: use Browsingway 2.x (1.7.2 blocks loopback requests in Chromium) and append &SIREN_URL=http://127.0.0.1:{cfg.Port} to your Raidboss Alerts overlay URL.");
         }
 
         ImGui.Separator();
