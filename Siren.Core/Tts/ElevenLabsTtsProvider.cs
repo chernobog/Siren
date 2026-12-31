@@ -9,6 +9,8 @@ namespace Siren.Core.Tts;
 
 public sealed class ElevenLabsTtsProvider : ITtsProvider
 {
+    public const string DefaultModelId = "eleven_flash_v2_5";
+
     private readonly HttpClient httpClient;
 
     public ElevenLabsTtsProvider(HttpClient httpClient)
@@ -24,7 +26,7 @@ public sealed class ElevenLabsTtsProvider : ITtsProvider
         return string.Join(
             '|',
             cfg.VoiceId.Trim(),
-            cfg.ModelId.Trim(),
+            NormalizeModelId(cfg.ModelId),
             NormalizeFormat(cfg.OutputFormat),
             cfg.Stability.ToString("0.###", CultureInfo.InvariantCulture),
             cfg.SimilarityBoost.ToString("0.###", CultureInfo.InvariantCulture),
@@ -48,6 +50,11 @@ public sealed class ElevenLabsTtsProvider : ITtsProvider
             throw new InvalidOperationException("ElevenLabs requires an API key.");
         }
 
+        if (string.IsNullOrWhiteSpace(cfg.VoiceId))
+        {
+            throw new InvalidOperationException("ElevenLabs requires a Voice ID. Copy a Voice ID from My Voices or the Voice Library in your ElevenLabs dashboard.");
+        }
+
         var voiceId = TextSanitizer.ValidateSafeIdentifier(cfg.VoiceId, "ElevenLabs voice ID");
         var outputFormat = NormalizeFormat(cfg.OutputFormat);
         var endpoint = new Uri($"https://api.elevenlabs.io/v1/text-to-speech/{voiceId}?output_format={Uri.EscapeDataString(outputFormat)}");
@@ -55,7 +62,7 @@ public sealed class ElevenLabsTtsProvider : ITtsProvider
         var bodyJson = JsonSerializer.Serialize(new
         {
             text,
-            model_id = cfg.ModelId.Trim(),
+            model_id = NormalizeModelId(cfg.ModelId),
             voice_settings = new
             {
                 stability = Math.Clamp(cfg.Stability, 0.0f, 1.0f),
@@ -82,6 +89,11 @@ public sealed class ElevenLabsTtsProvider : ITtsProvider
         }
 
         return new AudioPayload(bytes, AudioContainerFormat.Mp3);
+    }
+
+    private static string NormalizeModelId(string? modelId)
+    {
+        return string.IsNullOrWhiteSpace(modelId) ? DefaultModelId : modelId.Trim();
     }
 
     private static string NormalizeFormat(string? format)

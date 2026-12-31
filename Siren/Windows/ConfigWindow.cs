@@ -19,7 +19,7 @@ public sealed class ConfigWindow : Window, IDisposable
     private static readonly string[] ProviderLabels =
     [
         "OpenAI-Compatible (OpenAI / Kokoro / Piper)",
-        "VOICEVOX / AivisSpeech / COEIROINK",
+        "VOICEVOX / AivisSpeech / SHAREVOX",
         "Google Cloud Text-to-Speech",
         "Amazon Polly (AWS SigV4)",
         "Azure AI Speech",
@@ -895,13 +895,21 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         ImGui.SameLine();
-        if (ImGui.SmallButton("OpenAI"))
+        if (ImGui.SmallButton("OpenAI (legacy)"))
         {
             cfg.BaseUrl = "https://api.openai.com/v1";
             cfg.Model = "gpt-4o-mini-tts";
             cfg.Voice = "alloy";
             cfg.ResponseFormat = "wav";
             changed = true;
+        }
+
+        if (cfg.BaseUrl.Contains("api.openai.com", StringComparison.OrdinalIgnoreCase))
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1.0f, 0.82f, 0.40f, 1.0f)))
+            {
+                ImGui.TextWrapped("Warning: OpenAI deprecates and shuts down /v1/audio/speech models (gpt-4o-mini-tts, tts-1, tts-1-hd) on Jan 6, 2027. Prefer a self-hosted server (Kokoro-FastAPI, Speaches) or another cloud provider.");
+            }
         }
 
         var url = cfg.BaseUrl;
@@ -933,7 +941,9 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.SameLine();
         if (ImGui.SmallButton("AivisSpeech (10101)")) { cfg.BaseUrl = "http://127.0.0.1:10101"; changed = true; }
         ImGui.SameLine();
-        if (ImGui.SmallButton("COEIROINK (50032)")) { cfg.BaseUrl = "http://127.0.0.1:50032"; changed = true; }
+        if (ImGui.SmallButton("SHAREVOX (50025)")) { cfg.BaseUrl = "http://127.0.0.1:50025"; changed = true; }
+
+        ImGui.TextDisabled("Supports VOICEVOX-compatible /speakers + /audio_query + /synthesis engines (COEIROINK v2 requires a compatibility bridge).");
 
         var url = cfg.BaseUrl;
         if (ImGui.InputText("Base URL", ref url, 256)) { cfg.BaseUrl = url; changed = true; }
@@ -1550,10 +1560,12 @@ public sealed class ConfigWindow : Window, IDisposable
         if (ImGui.InputText("API Key (xi-api-key)", ref key, 256, ImGuiInputTextFlags.Password)) { cfg.ApiKey = key; changed = true; }
         var voiceId = cfg.VoiceId;
         if (ImGui.InputText("Voice ID", ref voiceId, 128)) { cfg.VoiceId = voiceId; changed = true; }
+        ImGui.TextDisabled("Copy a Voice ID from ElevenLabs My Voices or Voice Library (legacy Default voices expire Dec 31, 2026; Voice Library API access requires a paid plan).");
         var modelId = cfg.ModelId;
         if (ImGui.InputText("Model ID", ref modelId, 128)) { cfg.ModelId = modelId; changed = true; }
         var fmtIdx = Math.Max(0, Array.FindIndex(ElevenFormats, f => string.Equals(f, cfg.OutputFormat, StringComparison.OrdinalIgnoreCase)));
         if (ImGui.Combo("Output Format", ref fmtIdx, ElevenFormats, ElevenFormats.Length)) { cfg.OutputFormat = ElevenFormats[fmtIdx]; changed = true; }
+        ImGui.TextDisabled("Format notes: mp3_44100_192 requires Creator+; pcm_* formats are auto-wrapped to WAV.");
         var stability = cfg.Stability;
         if (ImGui.SliderFloat("Stability", ref stability, 0.0f, 1.0f, "%.2f")) { cfg.Stability = stability; changed = true; }
         var sim = cfg.SimilarityBoost;

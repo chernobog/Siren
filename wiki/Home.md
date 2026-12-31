@@ -15,7 +15,7 @@ Welcome to the documentation for **Siren**, a modern, cross-platform **Dalamud A
 
 ## Documentation Guides
 
-- **[TTS Backends](https://github.com/chernobog/Siren/wiki/TTS-Backends)** — Backend comparison table, step-by-step setup for all 6 HTTP TTS providers (Google Cloud, Azure, OpenAI, Polly, ElevenLabs, VOICEVOX / AivisSpeech / COEIROINK, plus self-hosted Kokoro-FastAPI & Speaches / Piper), and raid latency/audio tips.
+- **[TTS Backends](https://github.com/chernobog/Siren/wiki/TTS-Backends)** — Backend comparison table, step-by-step setup for all 6 HTTP TTS providers (Google Cloud, Azure, Polly, ElevenLabs, VOICEVOX / AivisSpeech / SHAREVOX, and OpenAI-Compatible servers such as Kokoro-FastAPI & Speaches / Piper), and raid latency/audio tips.
 - **[Cactbot & IINACT](https://github.com/chernobog/Siren/wiki/Cactbot-and-IINACT)** — Cross-platform 1-click `raidboss.js` installer, Cactbot-first priority & preemption, separation gap, stale-cast dropping, and duty/zone filters.
 - **[Migrating from ACT.UltraScouter](https://github.com/chernobog/Siren/wiki/Migrating-from-ACT-UltraScouter)** — Callout template tokens, dictionary rule priority, importing `TTSDictionary.*.txt`, and quick tuning from Recent Casts.
 - **[Development & Security](https://github.com/chernobog/Siren/wiki/Development-and-Security)** — Building & testing from source, local Dev Plugin setup, automated release & wiki sync workflows, and full security architecture notes.
