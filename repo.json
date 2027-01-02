@@ -3,8 +3,8 @@
     "Author": "Siren",
     "Name": "Siren",
     "InternalName": "Siren",
-    "AssemblyVersion": "0.1.0.6",
-    "TestingAssemblyVersion": "0.1.0.6",
+    "AssemblyVersion": "0.1.1.0",
+    "TestingAssemblyVersion": "0.1.1.0",
     "Description": "Modern Dalamud API 15 enemy-cast TTS plugin inspired by ACT.UltraScouter and ACT.TTSYukkuri. Watches Target, Focus Target, Target-of-Target, and auto-detected bosses with deduplication, pronunciation/mute rules (including ACT.UltraScouter TTSDictionary.*.txt import), disk caching, pure managed WAV/MP3 playback via NAudio.WinMM + NLayer, and an optional lightweight cast-bar overlay.",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/chernobog/Siren",
@@ -22,8 +22,8 @@
     "Punchline": "Announces enemy casts via modern HTTP TTS engines (OpenAI-compatible, VOICEVOX, Google, Polly, Azure, ElevenLabs).",
     "IsHide": "False",
     "IsTestingExclusive": "False",
-    "DownloadLinkInstall": "https://github.com/chernobog/Siren/releases/download/v0.1.0.6/Siren.zip",
-    "DownloadLinkTesting": "https://github.com/chernobog/Siren/releases/download/v0.1.0.6/Siren.zip",
-    "DownloadLinkUpdate": "https://github.com/chernobog/Siren/releases/download/v0.1.0.6/Siren.zip"
+    "DownloadLinkInstall": "https://github.com/chernobog/Siren/releases/download/v0.1.1.0/Siren.zip",
+    "DownloadLinkTesting": "https://github.com/chernobog/Siren/releases/download/v0.1.1.0/Siren.zip",
+    "DownloadLinkUpdate": "https://github.com/chernobog/Siren/releases/download/v0.1.1.0/Siren.zip"
   }
 ]
