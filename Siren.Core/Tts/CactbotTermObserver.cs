@@ -12,19 +12,24 @@ public sealed partial class CactbotTermObserver
     private readonly object sync = new();
     private readonly Dictionary<string, (int Count, DateTimeOffset LastSeenUtc)> seen = new(StringComparer.Ordinal);
     private HashSet<string> knownTerms;
+    private HashSet<string> knownDirections;
 
     public CactbotTermObserver(CactbotNormalizationPack? pack = null)
     {
-        knownTerms = BuildKnownSet(pack ?? CactbotNormalizationPack.LoadEmbedded());
+        var initial = pack ?? CactbotNormalizationPack.LoadEmbedded();
+        knownTerms = BuildKnownSet(initial);
+        knownDirections = BuildDirectionSet(initial);
     }
 
     public void UpdatePack(CactbotNormalizationPack pack)
     {
         ArgumentNullException.ThrowIfNull(pack);
-        var updated = BuildKnownSet(pack);
+        var updatedTerms = BuildKnownSet(pack);
+        var updatedDirections = BuildDirectionSet(pack);
         lock (sync)
         {
-            knownTerms = updated;
+            knownTerms = updatedTerms;
+            knownDirections = updatedDirections;
         }
     }
 
@@ -53,6 +58,7 @@ public sealed partial class CactbotTermObserver
             foreach (var token in candidates)
             {
                 if (knownTerms.Contains(token.ToUpperInvariant())
+                    || IsKnownDirectionPair(token, knownDirections)
                     || ignored.Contains(token)
                     || customPatterns.Contains(token))
                 {
@@ -140,6 +146,30 @@ public sealed partial class CactbotTermObserver
         }
 
         return results;
+    }
+
+    private static bool IsKnownDirectionPair(string token, HashSet<string> directions)
+    {
+        var slashIdx = token.IndexOf('/', StringComparison.Ordinal);
+        if (slashIdx <= 0 || slashIdx >= token.Length - 1)
+        {
+            return false;
+        }
+
+        var left = token[..slashIdx].ToUpperInvariant();
+        var right = token[(slashIdx + 1)..].ToUpperInvariant();
+        return directions.Contains(left) && directions.Contains(right);
+    }
+
+    private static HashSet<string> BuildDirectionSet(CactbotNormalizationPack pack)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var d in pack.Directions.Keys)
+        {
+            set.Add(d.ToUpperInvariant());
+        }
+
+        return set;
     }
 
     private static HashSet<string> BuildKnownSet(CactbotNormalizationPack pack)

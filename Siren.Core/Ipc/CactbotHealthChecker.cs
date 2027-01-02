@@ -104,9 +104,17 @@ public static partial class CactbotHealthChecker
         if (configPath is null)
         {
             var subDir = Path.Combine(pluginConfigsDir, "Browsingway");
-            if (Directory.Exists(subDir))
+            try
             {
-                configPath = FindConfigFile(subDir, "Browsingway.json");
+                SafeFileHelper.EnsureDirectoryNotSymlink(subDir);
+                if (Directory.Exists(subDir))
+                {
+                    configPath = FindConfigFile(subDir, "Browsingway.json");
+                }
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return [new HealthCheckItem("Browsingway", HealthCheckSeverity.Info, TextSanitizer.SanitizeText(ex.Message))];
             }
         }
 
@@ -164,8 +172,8 @@ public static partial class CactbotHealthChecker
                         continue;
                     }
 
-                    var url = urlProp.GetString() ?? string.Empty;
-                    if (!url.Contains("raidboss.html", StringComparison.OrdinalIgnoreCase))
+                    var rawUrl = TextSanitizer.SanitizeText(urlProp.GetString()).Trim();
+                    if (!rawUrl.Contains("raidboss.html", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
@@ -175,8 +183,18 @@ public static partial class CactbotHealthChecker
                         ? TextSanitizer.SanitizeText(nameProp.GetString())
                         : "Raidboss";
 
+                    if (!IsSafeOverlayHttpUrl(rawUrl))
+                    {
+                        items.Add(new HealthCheckItem(
+                            "Browsingway",
+                            HealthCheckSeverity.Warning,
+                            $"Overlay '{name}' uses a non-HTTP(S) or invalid URL; skipped auto-fix.",
+                            OverlayName: name));
+                        continue;
+                    }
+
                     var expectedEndpoint = $"127.0.0.1:{bridgePort}";
-                    if (HasExpectedSirenEndpoint(url, bridgePort))
+                    if (HasExpectedSirenEndpoint(rawUrl, bridgePort))
                     {
                         items.Add(new HealthCheckItem(
                             "Browsingway",
@@ -186,7 +204,7 @@ public static partial class CactbotHealthChecker
                     }
                     else
                     {
-                        var fixedUrl = BuildFixedRaidbossUrl(url, bridgePort);
+                        var fixedUrl = BuildFixedRaidbossUrl(rawUrl, bridgePort);
                         items.Add(new HealthCheckItem(
                             "Browsingway",
                             HealthCheckSeverity.Warning,
@@ -213,12 +231,18 @@ public static partial class CactbotHealthChecker
         return items;
     }
 
-    public static string BuildFixedRaidbossUrl(string originalUrl, int bridgePort)
+    public static string? BuildFixedRaidbossUrl(string originalUrl, int bridgePort)
     {
+        var sanitized = TextSanitizer.SanitizeText(originalUrl).Trim();
+        if (!IsSafeOverlayHttpUrl(sanitized))
+        {
+            return null;
+        }
+
         var expectedValue = $"http://127.0.0.1:{bridgePort}";
-        var hashIdx = originalUrl.IndexOf('#', StringComparison.Ordinal);
-        var beforeHash = hashIdx >= 0 ? originalUrl[..hashIdx] : originalUrl;
-        var hashPart = hashIdx >= 0 ? originalUrl[hashIdx..] : string.Empty;
+        var hashIdx = sanitized.IndexOf('#', StringComparison.Ordinal);
+        var beforeHash = hashIdx >= 0 ? sanitized[..hashIdx] : sanitized;
+        var hashPart = hashIdx >= 0 ? sanitized[hashIdx..] : string.Empty;
 
         var existingParam = SirenUrlParamPattern();
         if (existingParam.IsMatch(beforeHash))
@@ -236,19 +260,40 @@ public static partial class CactbotHealthChecker
         return $"{beforeHash}{separator}SIREN_URL={expectedValue}{hashPart}";
     }
 
-    private static bool HasExpectedSirenEndpoint(string url, int bridgePort)
+    private static bool IsSafeOverlayHttpUrl(string url)
     {
-        var expected127 = $"127.0.0.1:{bridgePort}";
-        var expectedLocalhost = $"localhost:{bridgePort}";
-        var match = SirenUrlValuePattern().Match(url);
-        if (match.Success)
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
-            var val = Uri.UnescapeDataString(match.Groups[1].Value);
-            return val.Contains(expected127, StringComparison.OrdinalIgnoreCase)
-                   || val.Contains(expectedLocalhost, StringComparison.OrdinalIgnoreCase);
+            return false;
         }
 
-        return false;
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return false;
+        }
+
+        return string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+               || string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasExpectedSirenEndpoint(string url, int bridgePort)
+    {
+        var match = SirenUrlValuePattern().Match(url);
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        var val = Uri.UnescapeDataString(match.Groups[1].Value).Trim();
+        if (!Uri.TryCreate(val, UriKind.Absolute, out var sirenUri))
+        {
+            return false;
+        }
+
+        return string.Equals(sirenUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+               && string.IsNullOrEmpty(sirenUri.UserInfo)
+               && TextSanitizer.IsLoopbackHost(sirenUri.Host)
+               && sirenUri.Port == bridgePort;
     }
 
     private static string? FindConfigFile(string directory, params string[] fileNames)
@@ -276,7 +321,7 @@ public static partial class CactbotHealthChecker
                 {
                     if (string.Equals(name, candidateName, StringComparison.OrdinalIgnoreCase))
                     {
-                        return file;
+                        return SafeFileHelper.ResolveContainedPath(directory, name);
                     }
                 }
             }

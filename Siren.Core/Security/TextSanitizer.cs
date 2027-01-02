@@ -102,7 +102,18 @@ public static class TextSanitizer
     public static string TruncateTtsText(string? input)
     {
         var sanitized = SanitizeText(input).Trim();
-        return sanitized.Length > MaxTtsTextLength ? sanitized[..MaxTtsTextLength] : sanitized;
+        if (sanitized.Length <= MaxTtsTextLength)
+        {
+            return sanitized;
+        }
+
+        var cut = MaxTtsTextLength;
+        if (cut > 0 && char.IsHighSurrogate(sanitized[cut - 1]))
+        {
+            cut--;
+        }
+
+        return sanitized[..cut];
     }
 
     /// <summary>

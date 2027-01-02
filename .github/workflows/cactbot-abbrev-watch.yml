@@ -9,9 +9,14 @@ permissions:
   contents: read
   issues: write
 
+concurrency:
+  group: cactbot-abbrev-watch
+  cancel-in-progress: false
+
 jobs:
   check-cactbot:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout Siren
         uses: actions/checkout@v4
@@ -23,6 +28,10 @@ jobs:
           python3 - <<'EOF'
           import base64, json, os, re, subprocess, urllib.request
           from collections import Counter
+
+          def sanitize_md(value, max_len=64):
+              clean = re.sub(r"[^A-Za-z0-9._/\-+]", "", str(value))
+              return clean[:max_len]
 
           def gh_json(url):
               headers = {
@@ -44,10 +53,10 @@ jobs:
           known |= {k.upper() for k in pack.get("directions", {}).keys()}
 
           release = gh_json("https://api.github.com/repos/OverlayPlugin/cactbot/releases/latest")
-          tag = release.get("tag_name", "unknown")
+          tag = sanitize_md(release.get("tag_name", "unknown"), 32)
 
           outputs_meta = gh_json("https://api.github.com/repos/OverlayPlugin/cactbot/contents/resources/outputs.ts")
-          outputs_sha = outputs_meta.get("sha", "")
+          outputs_sha = sanitize_md(outputs_meta.get("sha", ""), 64)
           outputs_text = base64.b64decode(outputs_meta["content"]).decode("utf-8", "ignore")
 
           if tag == pack.get("cactbotTag") and outputs_sha == pack.get("outputsSha"):
@@ -58,12 +67,12 @@ jobs:
           for s in re.findall(r"en:\s*'([^'\\]{1,120})'", outputs_text):
               for tok in re.findall(r"\b(?:[A-Z]{1,3}/[A-Z]{1,3}|[A-Z]{2,5}|[a-z][A-Z]{2,4}s?)\b", s):
                   if tok.upper() not in known:
-                      candidates[tok] += 1
+                      candidates[sanitize_md(tok, 16)] += 1
 
           body_lines = [
-              f"Upstream `OverlayPlugin/cactbot` updated from **`{pack.get('cactbotTag')}`** to **`{tag}`**.",
+              f"Upstream `OverlayPlugin/cactbot` updated from **`{sanitize_md(pack.get('cactbotTag', ''), 32)}`** to **`{tag}`**.",
               "",
-              f"- Recorded `outputs.ts` SHA: `{pack.get('outputsSha')}`",
+              f"- Recorded `outputs.ts` SHA: `{sanitize_md(pack.get('outputsSha', ''), 64)}`",
               f"- Upstream `outputs.ts` SHA: `{outputs_sha}`",
               "",
           ]

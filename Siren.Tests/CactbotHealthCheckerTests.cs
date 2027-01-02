@@ -88,4 +88,38 @@ public sealed class CactbotHealthCheckerTests
             Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void RejectsSpoofedSirenEndpointsPortPrefixAndNonHttpSchemes()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "siren-bw-adv-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var json = """
+                {
+                  "Version": 1,
+                  "Overlays": [
+                    { "Name": "EvilHost", "Url": "http://proxy.iinact.com/overlay/cactbot/ui/raidboss/raidboss.html?SIREN_URL=http://evil.example/?x=127.0.0.1:4762" },
+                    { "Name": "PortPrefix", "Url": "http://proxy.iinact.com/overlay/cactbot/ui/raidboss/raidboss.html?SIREN_URL=http://127.0.0.1:47621" },
+                    { "Name": "JsScheme", "Url": "javascript:alert(1)//raidboss.html" }
+                  ]
+                }
+                """;
+            File.WriteAllText(Path.Combine(tempDir, "Browsingway.json"), json);
+
+            var items = CactbotHealthChecker.CheckBrowsingwayConfig(tempDir, 4762);
+            Assert.Equal(3, items.Count);
+            Assert.All(items, i => Assert.Equal(HealthCheckSeverity.Warning, i.Severity));
+            Assert.NotNull(items[0].FixedUrl);
+            Assert.NotNull(items[1].FixedUrl);
+            Assert.Null(items[2].FixedUrl);
+            Assert.Null(CactbotHealthChecker.BuildFixedRaidbossUrl("javascript:alert(1)//raidboss.html", 4762));
+            Assert.Null(CactbotHealthChecker.BuildFixedRaidbossUrl("http://user:pass@proxy.iinact.com/raidboss.html", 4762));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

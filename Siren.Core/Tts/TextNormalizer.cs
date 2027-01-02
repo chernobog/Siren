@@ -11,13 +11,17 @@ public sealed partial class TextNormalizer
 {
     public const int MaxCustomRules = 200;
     public const int MaxRuleFieldLength = 256;
+    public const int MaxExpandedTextLength = 4096;
     public const int MaxVariantSuffixes = 8;
     public const int MaxVariantSuffixLength = 4;
+    private const int MaxCachedCustomRegexes = 400;
 
     private static readonly TimeSpan FallbackRegexTimeout = TimeSpan.FromMilliseconds(100);
     private static readonly char[] AllowedSuffixChars = ['.', '!', '?', '…'];
 
     private readonly object packLock = new();
+    private readonly object customRegexLock = new();
+    private readonly Dictionary<CustomRegexKey, Regex?> customRegexCache = new();
     private CactbotNormalizationPack pack;
     private CompiledPack compiledPack;
 
@@ -72,22 +76,32 @@ public sealed partial class TextNormalizer
         }
 
         // Strip any literal private-use sentinel codepoints so protected spans cannot collide.
-        var working = sanitized.Replace("\uE000", string.Empty, StringComparison.Ordinal)
-                               .Replace("\uE001", string.Empty, StringComparison.Ordinal);
+        var working = StripSentinels(sanitized);
 
         var protectedSpans = new List<string>();
+        var totalProtectedLength = 0;
         var applied = new List<string>();
+        var expansionLimitHit = false;
 
         string Protect(string value)
         {
+            var clean = StripSentinels(value);
+            if (totalProtectedLength + clean.Length > MaxExpandedTextLength)
+            {
+                var remaining = Math.Max(0, MaxExpandedTextLength - totalProtectedLength);
+                clean = remaining == 0 ? string.Empty : TruncateSafe(clean, remaining);
+                expansionLimitHit = true;
+            }
+
+            totalProtectedLength += clean.Length;
             var token = $"\uE000{protectedSpans.Count}\uE001";
-            protectedSpans.Add(value);
+            protectedSpans.Add(clean);
             return token;
         }
 
         // 1. User custom rules run first and their output is protected from built-in re-expansion.
         var customCount = Math.Min(config.CustomRules.Count, MaxCustomRules);
-        for (var i = 0; i < customCount; i++)
+        for (var i = 0; i < customCount && !expansionLimitHit; i++)
         {
             var rule = config.CustomRules[i];
             if (!rule.Enabled || string.IsNullOrEmpty(rule.Pattern))
@@ -95,7 +109,7 @@ public sealed partial class TextNormalizer
                 continue;
             }
 
-            var regex = TryCompileCustomRule(rule);
+            var regex = GetOrCompileCustomRule(rule);
             if (regex is null)
             {
                 continue;
@@ -104,7 +118,7 @@ public sealed partial class TextNormalizer
             var matched = false;
             try
             {
-                var replacement = rule.Replacement ?? string.Empty;
+                var replacement = StripSentinels(rule.Replacement ?? string.Empty);
                 if (replacement.Length > MaxRuleFieldLength)
                 {
                     replacement = replacement[..MaxRuleFieldLength];
@@ -112,8 +126,28 @@ public sealed partial class TextNormalizer
 
                 working = regex.Replace(working, m =>
                 {
+                    if (expansionLimitHit)
+                    {
+                        return string.Empty;
+                    }
+
                     matched = true;
-                    var rendered = rule.IsRegex ? m.Result(replacement) : replacement;
+                    string rendered;
+                    if (rule.IsRegex)
+                    {
+                        // Guard against backreference expansion bombs (e.g. "$&$&$&...").
+                        rendered = m.Result(replacement);
+                        if (rendered.Length > MaxRuleFieldLength)
+                        {
+                            rendered = TruncateSafe(rendered, MaxRuleFieldLength);
+                            expansionLimitHit = true;
+                        }
+                    }
+                    else
+                    {
+                        rendered = replacement;
+                    }
+
                     return Protect(rendered);
                 });
             }
@@ -239,10 +273,57 @@ public sealed partial class TextNormalizer
         working = MultiWhitespaceRegex().Replace(working, " ");
         working = SpaceBeforePunctRegex().Replace(working, "$1");
         working = TextSanitizer.SanitizeText(working).Trim();
-        working = TextSanitizer.TruncateTtsText(working);
+        working = TruncateSafe(working, TextSanitizer.MaxTtsTextLength);
 
         return new NormalizationResult(working, applied);
     }
+
+    private static string StripSentinels(string value) =>
+        value.Replace("\uE000", string.Empty, StringComparison.Ordinal)
+             .Replace("\uE001", string.Empty, StringComparison.Ordinal);
+
+    private static string TruncateSafe(string value, int maxLength)
+    {
+        if (value.Length <= maxLength)
+        {
+            return value;
+        }
+
+        var cut = maxLength;
+        if (cut > 0 && char.IsHighSurrogate(value[cut - 1]))
+        {
+            cut--;
+        }
+
+        return value[..cut];
+    }
+
+    private Regex? GetOrCompileCustomRule(TtsNormalizationRule rule)
+    {
+        var key = new CustomRegexKey(rule.Pattern, rule.IsRegex, rule.CaseSensitive, rule.WholeWord);
+        lock (customRegexLock)
+        {
+            if (customRegexCache.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        var compiled = TryCompileCustomRule(rule);
+        lock (customRegexLock)
+        {
+            if (customRegexCache.Count >= MaxCachedCustomRegexes)
+            {
+                customRegexCache.Clear();
+            }
+
+            customRegexCache[key] = compiled;
+        }
+
+        return compiled;
+    }
+
+    private readonly record struct CustomRegexKey(string Pattern, bool IsRegex, bool CaseSensitive, bool WholeWord);
 
     public static bool IsValidPunctuationSuffix(string? suffix)
     {

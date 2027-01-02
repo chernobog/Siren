@@ -27,13 +27,11 @@ public sealed class CactbotNormalizationPackUpdater
 
     public async Task<PackUpdateResult> CheckAndUpdateAsync(
         CactbotNormalizationPack currentPack,
-        CancellationToken ct = default,
-        string? overrideUrlForTesting = null)
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(currentPack);
 
-        var targetUrl = overrideUrlForTesting ?? DefaultPackUrl;
-        if (overrideUrlForTesting is null && !IsAllowedPackUri(targetUrl))
+        if (!IsAllowedPackUri(DefaultPackUrl))
         {
             return new PackUpdateResult(false, false, "Pack URL failed allowlist validation.", currentPack);
         }
@@ -44,7 +42,12 @@ public sealed class CactbotNormalizationPackUpdater
         string json;
         try
         {
-            using var response = await httpClient.GetAsync(targetUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            using var response = await httpClient.GetAsync(DefaultPackUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            if (response.RequestMessage?.RequestUri is Uri finalUri && !IsAllowedPackUri(finalUri.AbsoluteUri))
+            {
+                return new PackUpdateResult(false, false, "Pack response redirected to a disallowed host.", currentPack);
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 return new PackUpdateResult(false, false, $"Pack update check failed (HTTP {(int)response.StatusCode}).", currentPack);

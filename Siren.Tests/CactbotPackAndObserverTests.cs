@@ -38,13 +38,21 @@ public sealed class CactbotPackAndObserverTests
             var downgradeJson = "{\"packVersion\":0,\"cactbotTag\":\"v0.1.0\",\"outputsSha\":\"abc\",\"acronyms\":[],\"directions\":{},\"knownUppercaseIgnore\":[]}";
             using var downgradeClient = new HttpClient(new StubHandler(downgradeJson));
             var updater = new CactbotNormalizationPackUpdater(downgradeClient, tempDir);
-            var bad = await updater.CheckAndUpdateAsync(embedded, CancellationToken.None, "https://example.test/pack.json");
+            var bad = await updater.CheckAndUpdateAsync(embedded, CancellationToken.None);
             Assert.False(bad.Success);
+
+            using var redirectClient = new HttpClient(new StubHandler(
+                "{\"packVersion\":9,\"cactbotTag\":\"v9\",\"outputsSha\":\"x\",\"acronyms\":[],\"directions\":{},\"knownUppercaseIgnore\":[]}",
+                finalUri: new Uri("https://evil.example/cactbot-normalization.json")));
+            var redirectUpdater = new CactbotNormalizationPackUpdater(redirectClient, tempDir);
+            var redirected = await redirectUpdater.CheckAndUpdateAsync(embedded, CancellationToken.None);
+            Assert.False(redirected.Success);
+            Assert.Contains("disallowed host", redirected.Message, StringComparison.OrdinalIgnoreCase);
 
             var validJson = "{\"packVersion\":2,\"cactbotTag\":\"v0.99.0\",\"outputsSha\":\"newsha\",\"acronyms\":[{\"pattern\":\"TBN\",\"replacement\":\"Blackest Night\",\"caseSensitive\":true}],\"directions\":{\"N\":\"north\"},\"knownUppercaseIgnore\":[\"YOU\"]}";
             using var validClient = new HttpClient(new StubHandler(validJson));
             var goodUpdater = new CactbotNormalizationPackUpdater(validClient, tempDir);
-            var ok = await goodUpdater.CheckAndUpdateAsync(embedded, CancellationToken.None, "https://example.test/pack.json");
+            var ok = await goodUpdater.CheckAndUpdateAsync(embedded, CancellationToken.None);
             Assert.True(ok.Success);
             Assert.True(ok.Updated);
             Assert.Equal(2, ok.ActivePack.PackVersion);
@@ -63,7 +71,7 @@ public sealed class CactbotPackAndObserverTests
     }
 
     [Fact]
-    public void ObserverIgnoresKnownUppercaseWordsCapsAt200AndHonorsIgnoredTerms()
+    public void ObserverIgnoresKnownUppercaseWordsDirectionPairsCapsAt200AndHonorsIgnoredTerms()
     {
         var observer = new CactbotTermObserver();
         var config = new TtsNormalizationConfig
@@ -72,7 +80,7 @@ public sealed class CactbotPackAndObserverTests
             IgnoredTerms = ["SKIP"],
         };
 
-        observer.Observe("Get YOU OUT now, SKIP, watch XYZ and XYZ!", config);
+        observer.Observe("Get YOU OUT now, N/S S/SW E/W SKIP, watch XYZ and XYZ!", config);
         var snapshot = observer.GetSnapshot();
         Assert.Single(snapshot);
         Assert.Equal("XYZ", snapshot[0].Term);
@@ -88,12 +96,20 @@ public sealed class CactbotPackAndObserverTests
         Assert.Equal(CactbotTermObserver.MaxTrackedTerms, observer.GetSnapshot().Count);
     }
 
-    private sealed class StubHandler(string body) : HttpMessageHandler
+    private sealed class StubHandler(string body, Uri? finalUri = null) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (finalUri is not null)
             {
+                request.RequestUri = finalUri;
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                RequestMessage = request,
                 Content = new StringContent(body, Encoding.UTF8, "application/json"),
             });
+        }
     }
 }

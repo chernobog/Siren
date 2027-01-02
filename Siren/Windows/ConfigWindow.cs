@@ -59,8 +59,8 @@ public sealed class ConfigWindow : Window, IDisposable
     private string testText = "Tank buster incoming";
     private string variantSuffixCsv = string.Empty;
     private int testVariantCursor;
-    private string variantActionMessage = string.Empty;
-    private bool variantActionIsError;
+    private volatile string variantActionMessage = string.Empty;
+    private volatile bool variantActionIsError;
     private string importPath = string.Empty;
     private string importMessage = string.Empty;
     private string cactbotCopyMessage = string.Empty;
@@ -970,18 +970,18 @@ public sealed class ConfigWindow : Window, IDisposable
                 }
             }
 
-            ImGui.TextDisabled($"Current cache size: {cachedDiskSizeBytes / (1024.0 * 1024.0):0.00} MB");
+            ImGui.TextDisabled($"Current cache size: {Interlocked.Read(ref cachedDiskSizeBytes) / (1024.0 * 1024.0):0.00} MB");
             ImGui.SameLine();
             if (ImGui.SmallButton("Refresh##Cache"))
             {
-                cachedDiskSizeBytes = orchestrator.GetCacheSizeBytes();
+                Interlocked.Exchange(ref cachedDiskSizeBytes, orchestrator.GetCacheSizeBytes());
             }
 
             ImGui.SameLine();
             if (ImGui.SmallButton("Clear Cache"))
             {
                 orchestrator.ClearCache();
-                cachedDiskSizeBytes = orchestrator.GetCacheSizeBytes();
+                Interlocked.Exchange(ref cachedDiskSizeBytes, orchestrator.GetCacheSizeBytes());
             }
         }
 
@@ -2584,7 +2584,7 @@ public sealed class ConfigWindow : Window, IDisposable
                     Math.Clamp(settingsSnapshot.Volume, 0.0f, 1.5f),
                     QueueSpeech: false);
                 await audioPlayer.PlayAsync(payload, opts, disposeCts.Token).ConfigureAwait(false);
-                cachedDiskSizeBytes = orchestrator.GetCacheSizeBytes();
+                Interlocked.Exchange(ref cachedDiskSizeBytes, orchestrator.GetCacheSizeBytes());
                 variantActionIsError = false;
                 variantActionMessage = "Re-rolled and cached a fresh take.";
             }

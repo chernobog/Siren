@@ -95,4 +95,42 @@ public sealed class TextNormalizerTests
         Assert.False(TextNormalizer.IsValidPunctuationSuffix("a"));
         Assert.False(TextNormalizer.IsValidPunctuationSuffix("....."));
     }
+
+    [Fact]
+    public void CapsRegexBackreferenceExpansionAndStripsSentinels()
+    {
+        var bombConfig = new TtsNormalizationConfig
+        {
+            CustomRules =
+            [
+                new TtsNormalizationRule
+                {
+                    Pattern = "a+",
+                    Replacement = "$&$&$&$&$&$&$&$&$&$&$&$&$&$&$&$&",
+                    IsRegex = true,
+                },
+                new TtsNormalizationRule
+                {
+                    Pattern = "secret",
+                    Replacement = "\uE0000\uE001injected",
+                    IsRegex = false,
+                },
+            ],
+        };
+
+        var input = new string('a', 100) + " secret";
+        var result = normalizer.Normalize(input, bombConfig);
+        Assert.True(result.Length <= 500);
+        Assert.DoesNotContain('\uE000', result);
+        Assert.DoesNotContain('\uE001', result);
+    }
+
+    [Fact]
+    public void TruncationDoesNotSplitSurrogatePair()
+    {
+        var input = new string('x', 499) + "😀";
+        var truncated = Siren.Core.Security.TextSanitizer.TruncateTtsText(input);
+        Assert.Equal(499, truncated.Length);
+        Assert.False(char.IsHighSurrogate(truncated[^1]));
+    }
 }

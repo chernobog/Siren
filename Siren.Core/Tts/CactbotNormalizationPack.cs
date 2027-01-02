@@ -81,6 +81,7 @@ public sealed class CactbotNormalizationPack
 
         try
         {
+            SafeFileHelper.EnsureDirectoryNotSymlink(configDirectory);
             var path = SafeFileHelper.ResolveContainedPath(configDirectory, CactbotNormalizationPackUpdater.CacheFileName);
             if (!File.Exists(path))
             {
