@@ -111,12 +111,65 @@ public sealed class CactbotBridgeConfig
     public int CactbotSuppressWindowMilliseconds { get; set; } = 2500;
 }
 
+public sealed class TtsNormalizationRule
+{
+    public bool Enabled { get; set; } = true;
+    public string Pattern { get; set; } = string.Empty;
+    public string Replacement { get; set; } = string.Empty;
+    public bool IsRegex { get; set; }
+    public bool CaseSensitive { get; set; } = true;
+    public bool WholeWord { get; set; } = true;
+}
+
+public sealed class TtsNormalizationConfig
+{
+    public bool Enabled { get; set; } = true;
+    public bool EnableAcronymPreset { get; set; } = true;
+    public bool EnableDirectionPreset { get; set; } = true;
+    public bool EnableSymbolPreset { get; set; } = true;
+    public bool UseConjunctions { get; set; } = true;
+    public bool TrackUnhandledCactbotTerms { get; set; } = true;
+    public List<string> IgnoredTerms { get; set; } = [];
+    public List<TtsNormalizationRule> CustomRules { get; set; } = [];
+
+    public TtsNormalizationConfig Clone() => new()
+    {
+        Enabled = Enabled,
+        EnableAcronymPreset = EnableAcronymPreset,
+        EnableDirectionPreset = EnableDirectionPreset,
+        EnableSymbolPreset = EnableSymbolPreset,
+        UseConjunctions = UseConjunctions,
+        TrackUnhandledCactbotTerms = TrackUnhandledCactbotTerms,
+        IgnoredTerms = [.. IgnoredTerms],
+        CustomRules = CustomRules.Select(r => new TtsNormalizationRule
+        {
+            Enabled = r.Enabled,
+            Pattern = r.Pattern,
+            Replacement = r.Replacement,
+            IsRegex = r.IsRegex,
+            CaseSensitive = r.CaseSensitive,
+            WholeWord = r.WholeWord,
+        }).ToList(),
+    };
+}
+
 public sealed class SirenSettings
 {
+    public static readonly IReadOnlyList<string> DefaultVariantPunctuationSuffixes =
+    [
+        ".",
+        "!",
+        "...",
+        "!!!",
+        "..",
+        "!!",
+    ];
+
     // General tracking
     public bool Enabled { get; set; } = true;
     public bool AnnounceEnemyCasts { get; set; } = true;
     public bool CombatOnly { get; set; }
+    public bool IgnoreUntargetable { get; set; } = true;
     public bool AnnounceInterruptibleOnly { get; set; }
     public float MinCastTimeSeconds { get; set; }
     public float MinRemainingCastSecondsToSpeak { get; set; } = 0.75f;
@@ -152,6 +205,7 @@ public sealed class SirenSettings
     public bool IncludeInterruptPrefix { get; set; } = true;
     public bool AnnounceUnknownActions { get; set; }
     public List<DictionaryRule> DictionaryRules { get; set; } = [];
+    public TtsNormalizationConfig Normalization { get; set; } = new();
 
     // TTS providers
     public TtsProviderType ActiveProvider { get; set; } = TtsProviderType.OpenAiCompatible;
@@ -169,6 +223,10 @@ public sealed class SirenSettings
     public int CalloutSeparationMilliseconds { get; set; } = 350;
     public bool EnableDiskCache { get; set; } = true;
     public int MaxDiskCacheMegabytes { get; set; } = 100;
+    public int CacheVariantsPerPhrase { get; set; } = 1;
+    public bool BackgroundWarmExtraVariants { get; set; } = true;
+    public bool UsePunctuationInflectionVariants { get; set; }
+    public List<string> VariantPunctuationSuffixes { get; set; } = [.. DefaultVariantPunctuationSuffixes];
     public int RequestTimeoutSeconds { get; set; } = 15;
 
     // IPC & Cactbot / IINACT bridge
@@ -191,6 +249,7 @@ public sealed class SirenSettings
         Enabled = Enabled,
         AnnounceEnemyCasts = AnnounceEnemyCasts,
         CombatOnly = CombatOnly,
+        IgnoreUntargetable = IgnoreUntargetable,
         AnnounceInterruptibleOnly = AnnounceInterruptibleOnly,
         MinCastTimeSeconds = MinCastTimeSeconds,
         MinRemainingCastSecondsToSpeak = MinRemainingCastSecondsToSpeak,
@@ -227,6 +286,7 @@ public sealed class SirenSettings
             Replacement = r.Replacement,
             Mute = r.Mute,
         }).ToList(),
+        Normalization = Normalization.Clone(),
         ActiveProvider = ActiveProvider,
         OpenAi = new OpenAiTtsConfig
         {
@@ -300,6 +360,10 @@ public sealed class SirenSettings
         CalloutSeparationMilliseconds = CalloutSeparationMilliseconds,
         EnableDiskCache = EnableDiskCache,
         MaxDiskCacheMegabytes = MaxDiskCacheMegabytes,
+        CacheVariantsPerPhrase = CacheVariantsPerPhrase,
+        BackgroundWarmExtraVariants = BackgroundWarmExtraVariants,
+        UsePunctuationInflectionVariants = UsePunctuationInflectionVariants,
+        VariantPunctuationSuffixes = [.. VariantPunctuationSuffixes],
         RequestTimeoutSeconds = RequestTimeoutSeconds,
         EnableIpc = EnableIpc,
         CactbotBridge = new CactbotBridgeConfig

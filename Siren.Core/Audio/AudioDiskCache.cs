@@ -23,10 +23,31 @@ public sealed class AudioDiskCache
 
     public string CacheDirectory => cacheDirectory;
 
-    public static string ComputeCacheFileName(string providerId, string voiceCanonicalKey, string text, AudioContainerFormat format)
+    public const int MaxVariants = 6;
+
+    public static string ComputeCacheFileName(
+        string providerId,
+        string voiceCanonicalKey,
+        string text,
+        AudioContainerFormat format,
+        int variantIndex = 0,
+        string? variantTag = null)
     {
         var ext = format == AudioContainerFormat.Mp3 ? "mp3" : "wav";
-        var material = $"{providerId}\0{voiceCanonicalKey}\0{text}";
+        string material;
+        if (variantIndex <= 0)
+        {
+            // Keep exact legacy hash input for slot 0 so existing cached audio stays valid.
+            material = $"{providerId}\0{voiceCanonicalKey}\0{text}";
+        }
+        else
+        {
+            var clamped = Math.Clamp(variantIndex, 1, MaxVariants - 1);
+            material = string.IsNullOrEmpty(variantTag)
+                ? $"{providerId}\0{voiceCanonicalKey}\0{text}\0v{clamped}"
+                : $"{providerId}\0{voiceCanonicalKey}\0{text}\0v{clamped}\0{variantTag}";
+        }
+
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(material));
         return $"{Convert.ToHexStringLower(hash)}.{ext}";
     }
@@ -37,11 +58,70 @@ public sealed class AudioDiskCache
         AudioContainerFormat.Mp3,
     ];
 
+    public bool Exists(
+        string providerId,
+        string voiceCanonicalKey,
+        string text,
+        int variantIndex = 0,
+        string? variantTag = null)
+    {
+        SafeFileHelper.EnsureDirectoryNotSymlink(cacheDirectory);
+        if (!Directory.Exists(cacheDirectory))
+        {
+            return false;
+        }
+
+        foreach (var format in LookupOrder)
+        {
+            var fileName = ComputeCacheFileName(providerId, voiceCanonicalKey, text, format, variantIndex, variantTag);
+            var fullPath = SafeFileHelper.ResolveContainedPath(cacheDirectory, fileName);
+            if (File.Exists(fullPath))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public bool DeleteVariant(
+        string providerId,
+        string voiceCanonicalKey,
+        string text,
+        int variantIndex = 0,
+        string? variantTag = null)
+    {
+        lock (cacheLock)
+        {
+            SafeFileHelper.EnsureDirectoryNotSymlink(cacheDirectory);
+            if (!Directory.Exists(cacheDirectory))
+            {
+                return false;
+            }
+
+            var removed = false;
+            foreach (var format in LookupOrder)
+            {
+                var fileName = ComputeCacheFileName(providerId, voiceCanonicalKey, text, format, variantIndex, variantTag);
+                var fullPath = SafeFileHelper.ResolveContainedPath(cacheDirectory, fileName);
+                if (File.Exists(fullPath))
+                {
+                    SafeFileHelper.TryDeleteFile(fullPath);
+                    removed = true;
+                }
+            }
+
+            return removed;
+        }
+    }
+
     public async Task<AudioPayload?> TryGetAsync(
         string providerId,
         string voiceCanonicalKey,
         string text,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int variantIndex = 0,
+        string? variantTag = null)
     {
         SafeFileHelper.EnsureDirectoryNotSymlink(cacheDirectory);
         if (!Directory.Exists(cacheDirectory))
@@ -51,7 +131,7 @@ public sealed class AudioDiskCache
 
         foreach (var format in LookupOrder)
         {
-            var fileName = ComputeCacheFileName(providerId, voiceCanonicalKey, text, format);
+            var fileName = ComputeCacheFileName(providerId, voiceCanonicalKey, text, format, variantIndex, variantTag);
             var fullPath = SafeFileHelper.ResolveContainedPath(cacheDirectory, fileName);
 
             if (!File.Exists(fullPath))
@@ -100,7 +180,9 @@ public sealed class AudioDiskCache
         string voiceCanonicalKey,
         string text,
         AudioPayload payload,
-        int maxMegabytes)
+        int maxMegabytes,
+        int variantIndex = 0,
+        string? variantTag = null)
     {
         ArgumentNullException.ThrowIfNull(payload);
         if (payload.Data.Length == 0 || payload.Data.Length > MaxCacheFileBytes)
@@ -112,7 +194,7 @@ public sealed class AudioDiskCache
             ? AudioContainerFormat.Mp3
             : AudioContainerFormat.Wav;
 
-        var fileName = ComputeCacheFileName(providerId, voiceCanonicalKey, text, normalizedFormat);
+        var fileName = ComputeCacheFileName(providerId, voiceCanonicalKey, text, normalizedFormat, variantIndex, variantTag);
 
         lock (cacheLock)
         {

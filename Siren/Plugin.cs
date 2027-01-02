@@ -86,7 +86,18 @@ public sealed class Plugin : IDalamudPlugin
             usageTracker = new GoogleCloudUsageTracker();
         }
 
-        orchestrator = new TtsOrchestrator(providers, diskCache, audioPlayer, usageTracker);
+        var effectivePack = CactbotNormalizationPack.LoadEffective(configDir);
+        var textNormalizer = new TextNormalizer(effectivePack);
+        var termObserver = new CactbotTermObserver(effectivePack);
+        var packUpdater = new CactbotNormalizationPackUpdater(httpClient, configDir);
+
+        orchestrator = new TtsOrchestrator(
+            providers,
+            diskCache,
+            audioPlayer,
+            usageTracker,
+            textNormalizer: textNormalizer,
+            termObserver: termObserver);
 
         cactbotBridge = new CactbotTtsBridgeServer(text =>
         {
@@ -95,7 +106,7 @@ public sealed class Plugin : IDalamudPlugin
                 return;
             }
 
-            QueueSpeak(new SpeakRequest(text, SpeechPriority.High), "Cactbot");
+            QueueSpeak(new SpeakRequest(text, SpeechPriority.High, FromCactbot: true), "Cactbot");
         });
         ApplyCactbotBridgeConfig();
 
@@ -116,6 +127,8 @@ public sealed class Plugin : IDalamudPlugin
             googleCloudProvider,
             usageTracker,
             cactbotBridge,
+            packUpdater,
+            termObserver,
             castSource.GetCurrentZoneContext,
             ApplyCactbotBridgeConfig,
             text => QueueSpeak(new SpeakRequest(text, SpeechPriority.High)),

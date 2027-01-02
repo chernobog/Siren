@@ -1,0 +1,101 @@
+name: Watch Cactbot Abbreviations
+
+on:
+  schedule:
+    - cron: '0 14 * * 1' # Mondays 14:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-cactbot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Siren
+        uses: actions/checkout@v4
+
+      - name: Check OverlayPlugin/cactbot for new abbreviation candidates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'EOF'
+          import base64, json, os, re, subprocess, urllib.request
+          from collections import Counter
+
+          def gh_json(url):
+              headers = {
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Siren-Cactbot-Watcher",
+              }
+              token = os.environ.get("GH_TOKEN")
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          with open("data/cactbot-normalization.json", "r", encoding="utf-8") as f:
+              pack = json.load(f)
+
+          known = {x.upper() for x in pack.get("knownUppercaseIgnore", [])}
+          known |= {a["pattern"].upper() for a in pack.get("acronyms", [])}
+          known |= {k.upper() for k in pack.get("directions", {}).keys()}
+
+          release = gh_json("https://api.github.com/repos/OverlayPlugin/cactbot/releases/latest")
+          tag = release.get("tag_name", "unknown")
+
+          outputs_meta = gh_json("https://api.github.com/repos/OverlayPlugin/cactbot/contents/resources/outputs.ts")
+          outputs_sha = outputs_meta.get("sha", "")
+          outputs_text = base64.b64decode(outputs_meta["content"]).decode("utf-8", "ignore")
+
+          if tag == pack.get("cactbotTag") and outputs_sha == pack.get("outputsSha"):
+              print(f"No upstream change (still {tag}, {outputs_sha}).")
+              raise SystemExit(0)
+
+          candidates = Counter()
+          for s in re.findall(r"en:\s*'([^'\\]{1,120})'", outputs_text):
+              for tok in re.findall(r"\b(?:[A-Z]{1,3}/[A-Z]{1,3}|[A-Z]{2,5}|[a-z][A-Z]{2,4}s?)\b", s):
+                  if tok.upper() not in known:
+                      candidates[tok] += 1
+
+          body_lines = [
+              f"Upstream `OverlayPlugin/cactbot` updated from **`{pack.get('cactbotTag')}`** to **`{tag}`**.",
+              "",
+              f"- Recorded `outputs.ts` SHA: `{pack.get('outputsSha')}`",
+              f"- Upstream `outputs.ts` SHA: `{outputs_sha}`",
+              "",
+          ]
+
+          if candidates:
+              body_lines.append("### New candidate tokens in `resources/outputs.ts`")
+              for tok, count in candidates.most_common(40):
+                  body_lines.append(f"- `{tok}` ({count}x)")
+          else:
+              body_lines.append("No new unhandled abbreviation candidates found in `resources/outputs.ts`. Consider updating `cactbotTag` / `outputsSha` in `data/cactbot-normalization.json`.")
+
+          body_lines += [
+              "",
+              "Review candidates before adding them to `data/cactbot-normalization.json` and bumping `packVersion`.",
+          ]
+          body = "\n".join(body_lines)
+          title = f"Cactbot pack update review: {tag}"
+
+          # Update existing open watcher issue if present, otherwise create one.
+          repo = os.environ["GITHUB_REPOSITORY"]
+          existing_raw = subprocess.check_output([
+              "gh", "issue", "list", "--repo", repo, "--state", "open",
+              "--label", "cactbot-pack-update", "--json", "number", "--limit", "1"
+          ]).decode("utf-8")
+          existing = json.loads(existing_raw)
+
+          if existing:
+              num = str(existing[0]["number"])
+              subprocess.check_call(["gh", "issue", "edit", num, "--repo", repo, "--title", title, "--body", body])
+              print(f"Updated issue #{num}.")
+          else:
+              subprocess.run(["gh", "label", "create", "cactbot-pack-update", "--repo", repo, "--color", "1d76db", "--description", "Automated Cactbot abbreviation watch"], check=False)
+              subprocess.check_call(["gh", "issue", "create", "--repo", repo, "--label", "cactbot-pack-update", "--title", title, "--body", body])
+              print("Created new watcher issue.")
+          EOF

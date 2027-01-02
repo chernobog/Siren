@@ -117,17 +117,17 @@ public sealed class DalamudCastSource
 
         if (settings.WatchTarget)
         {
-            TryAddCandidate(candidates, targetManager.Target, WatchSourceFlags.Target);
+            TryAddCandidate(candidates, targetManager.Target, WatchSourceFlags.Target, settings.IgnoreUntargetable);
         }
 
         if (settings.WatchFocusTarget)
         {
-            TryAddCandidate(candidates, targetManager.FocusTarget, WatchSourceFlags.FocusTarget);
+            TryAddCandidate(candidates, targetManager.FocusTarget, WatchSourceFlags.FocusTarget, settings.IgnoreUntargetable);
         }
 
         if (settings.WatchTargetOfTarget)
         {
-            TryAddCandidate(candidates, targetManager.Target?.TargetObject, WatchSourceFlags.TargetOfTarget);
+            TryAddCandidate(candidates, targetManager.Target?.TargetObject, WatchSourceFlags.TargetOfTarget, settings.IgnoreUntargetable);
         }
 
         if (settings.WatchBosses)
@@ -139,12 +139,7 @@ public sealed class DalamudCastSource
 
             foreach (var obj in objectTable)
             {
-                if (obj is not IBattleNpc npc
-                    || npc.ObjectKind != ObjectKind.BattleNpc
-                    || npc.BattleNpcKind != BattleNpcSubKind.Combatant
-                    || npc.StatusFlags.HasFlag(StatusFlags.PartyMember)
-                    || npc.StatusFlags.HasFlag(StatusFlags.AllianceMember)
-                    || npc.IsDead)
+                if (!TryGetEligibleNpc(obj, settings.IgnoreUntargetable, out var npc))
                 {
                     continue;
                 }
@@ -189,17 +184,43 @@ public sealed class DalamudCastSource
         return results;
     }
 
+    private static bool TryGetEligibleNpc(
+        IGameObject? obj,
+        bool ignoreUntargetable,
+        out IBattleNpc npc)
+    {
+        if (obj is not IBattleNpc battleNpc)
+        {
+            npc = null!;
+            return false;
+        }
+
+        var isEligible = Siren.Core.Tracking.CastEligibilityEvaluator.IsEligibleNpc(
+            isBattleNpc: battleNpc.ObjectKind == ObjectKind.BattleNpc,
+            isCombatant: battleNpc.BattleNpcKind == BattleNpcSubKind.Combatant,
+            isPartyOrAllianceMember: battleNpc.StatusFlags.HasFlag(StatusFlags.PartyMember)
+                || battleNpc.StatusFlags.HasFlag(StatusFlags.AllianceMember),
+            isDead: battleNpc.IsDead,
+            isTargetable: battleNpc.IsTargetable,
+            ignoreUntargetable: ignoreUntargetable);
+
+        if (!isEligible)
+        {
+            npc = null!;
+            return false;
+        }
+
+        npc = battleNpc;
+        return true;
+    }
+
     private static void TryAddCandidate(
         Dictionary<uint, (IBattleNpc Npc, WatchSourceFlags Flags)> candidates,
         IGameObject? obj,
-        WatchSourceFlags sourceFlag)
+        WatchSourceFlags sourceFlag,
+        bool ignoreUntargetable)
     {
-        if (obj is not IBattleNpc npc
-            || npc.ObjectKind != ObjectKind.BattleNpc
-            || npc.BattleNpcKind != BattleNpcSubKind.Combatant
-            || npc.StatusFlags.HasFlag(StatusFlags.PartyMember)
-            || npc.StatusFlags.HasFlag(StatusFlags.AllianceMember)
-            || npc.IsDead)
+        if (!TryGetEligibleNpc(obj, ignoreUntargetable, out var npc))
         {
             return;
         }
