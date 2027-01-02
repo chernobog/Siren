@@ -683,7 +683,8 @@ public sealed class TtsOrchestrator : IDisposable
                     return SpeakOutcome.DroppedStale;
                 }
 
-                var payload = await SynthesizeOrGetCachedAsync(request.Text, settings, turnState.TurnCts.Token).ConfigureAwait(false);
+                var effectiveSettings = GoogleCloudTtsProvider.ApplyCastBarProfile(settings);
+                var payload = await SynthesizeOrGetCachedAsync(request.Text, effectiveSettings, turnState.TurnCts.Token).ConfigureAwait(false);
 
                 if (request.IsExpired(clock()))
                 {

@@ -24,6 +24,15 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
 {
     public const string DefaultGeminiModelName = "gemini-2.5-flash-tts";
     public const int MaxStylePromptLength = 1000;
+    public static readonly IReadOnlyList<string> SsmlEmphasisLevels = ["none", "reduced", "moderate", "strong"];
+    public static readonly IReadOnlyList<(string Label, string Prompt)> TonePresets =
+    [
+        ("Serious & Quick", "Speak briskly and naturally in a serious, grounded, authoritative tone with crisp but relaxed enunciation. Avoid cheerful or theatrical pauses."),
+        ("Urgent Raid Lead", "Deliver this quickly and decisively like a calm, experienced raid caller. Serious, crisp, conversational pacing with no wasted pauses."),
+        ("Calm & Grave", "Speak steadily and low-key with quiet gravity, natural phrasing, and brisk, clear enunciation."),
+        ("Deadpan", "Speak quickly in a flat, composed, matter-of-fact tone with crisp enunciation and zero hype."),
+    ];
+
     public static readonly IReadOnlyList<string> GeminiTtsModels =
     [
         "gemini-2.5-flash-tts",
@@ -168,11 +177,87 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
         return matching.FirstOrDefault(v => v.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))?.Name;
     }
 
+    public static bool SupportsSsml(string? voiceName)
+    {
+        var trimmed = voiceName?.Trim();
+        if (string.IsNullOrEmpty(trimmed) || RequiresModelName(trimmed))
+        {
+            return false;
+        }
+
+        // Chirp, Journey, and Studio voices reject SSML or prosody overrides.
+        return !trimmed.Contains("Chirp", StringComparison.OrdinalIgnoreCase)
+               && !trimmed.Contains("Journey", StringComparison.OrdinalIgnoreCase)
+               && !trimmed.Contains("Studio", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static SirenSettings ApplyCastBarProfile(SirenSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (settings.ActiveProvider != TtsProviderType.GoogleCloud || !settings.GoogleCloud.UseSeparateCastBarProfile)
+        {
+            return settings;
+        }
+
+        var copy = settings.Clone();
+        copy.GoogleCloud.StylePrompt = copy.GoogleCloud.CastBarStylePrompt;
+        copy.GoogleCloud.SpeakingRate = copy.GoogleCloud.CastBarSpeakingRate;
+        copy.GoogleCloud.Pitch = copy.GoogleCloud.CastBarPitch;
+        return copy;
+    }
+
+    public static string NormalizeEmphasisLevel(string? level)
+    {
+        var trimmed = level?.Trim().ToLowerInvariant();
+        return trimmed is "none" or "reduced" or "moderate" or "strong" ? trimmed : "moderate";
+    }
+
+    public static string BuildSsml(string text, GoogleCloudTtsConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        var escaped = System.Security.SecurityElement.Escape(TextSanitizer.SanitizeText(text)) ?? string.Empty;
+        var inner = escaped;
+
+        var emphasis = NormalizeEmphasisLevel(cfg.SsmlEmphasisLevel);
+        if (!string.Equals(emphasis, "none", StringComparison.Ordinal))
+        {
+            inner = $"<emphasis level=\"{emphasis}\">{inner}</emphasis>";
+        }
+
+        var rate = Math.Clamp(cfg.SpeakingRate, 0.25f, 4.0f);
+        var pitch = Math.Clamp(cfg.Pitch, -20.0f, 20.0f);
+        var hasRate = MathF.Abs(rate - 1.0f) >= 0.001f;
+        var hasPitch = MathF.Abs(pitch) >= 0.001f;
+        if (hasRate || hasPitch)
+        {
+            var attrs = new List<string>(2);
+            if (hasRate)
+            {
+                attrs.Add($"rate=\"{Math.Round(rate * 100.0).ToString("0", CultureInfo.InvariantCulture)}%\"");
+            }
+
+            if (hasPitch)
+            {
+                attrs.Add($"pitch=\"{pitch.ToString("+0.#;-0.#;0", CultureInfo.InvariantCulture)}st\"");
+            }
+
+            inner = $"<prosody {string.Join(' ', attrs)}>{inner}</prosody>";
+        }
+
+        var breakMs = Math.Clamp(cfg.SsmlTrailingBreakMs, 0, 500);
+        if (breakMs > 0)
+        {
+            inner += $"<break time=\"{breakMs}ms\"/>";
+        }
+
+        return $"<speak>{inner}</speak>";
+    }
+
     public string GetCacheKey(SirenSettings settings)
     {
         var cfg = settings.GoogleCloud;
         var encoding = NormalizeEncoding(cfg.AudioEncoding);
-        var parts = new List<string>(7)
+        var parts = new List<string>(10)
         {
             cfg.LanguageCode.Trim(),
             cfg.VoiceName.Trim(),
@@ -185,6 +270,12 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
         {
             parts.Add(string.IsNullOrWhiteSpace(cfg.ModelName) ? DefaultGeminiModelName : cfg.ModelName.Trim());
             parts.Add(NormalizeStylePrompt(cfg.StylePrompt));
+        }
+        else if (cfg.UseSsmlForClassicVoices && SupportsSsml(cfg.VoiceName))
+        {
+            parts.Add("ssml");
+            parts.Add(NormalizeEmphasisLevel(cfg.SsmlEmphasisLevel));
+            parts.Add(Math.Clamp(cfg.SsmlTrailingBreakMs, 0, 500).ToString(CultureInfo.InvariantCulture));
         }
 
         return string.Join('|', parts);
@@ -376,29 +467,28 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
             : $"{voice.Name} ({genderLabel}) - {pricing.ShortBadge}";
     }
 
-    public async Task<AudioPayload> SynthesizeAsync(
-        string text,
-        SirenSettings settings,
-        CancellationToken ct = default)
+    public static string BuildSynthesizeBodyJson(string text, GoogleCloudTtsConfig cfg)
     {
-        ArgumentNullException.ThrowIfNull(settings);
-        if (string.IsNullOrWhiteSpace(text))
+        ArgumentNullException.ThrowIfNull(cfg);
+        var encoding = NormalizeEncoding(cfg.AudioEncoding);
+        var trimmedName = cfg.VoiceName.Trim();
+        var useSsml = cfg.UseSsmlForClassicVoices && SupportsSsml(trimmedName);
+
+        var input = new Dictionary<string, object>(StringComparer.Ordinal);
+        if (useSsml)
         {
-            throw new ArgumentException("TTS text must not be empty.", nameof(text));
+            input["ssml"] = BuildSsml(text, cfg);
+        }
+        else
+        {
+            input["text"] = text;
         }
 
-        var cfg = settings.GoogleCloud;
-        var encoding = NormalizeEncoding(cfg.AudioEncoding);
-        var input = new Dictionary<string, object>(StringComparer.Ordinal)
-        {
-            ["text"] = text,
-        };
         var voice = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["languageCode"] = cfg.LanguageCode.Trim(),
         };
 
-        var trimmedName = cfg.VoiceName.Trim();
         if (!string.IsNullOrEmpty(trimmedName))
         {
             voice["name"] = trimmedName;
@@ -416,29 +506,49 @@ public sealed class GoogleCloudTtsProvider : ITtsProvider
         }
 
         // Omit default speakingRate/pitch so Chirp 3 HD, Journey, Studio, and Gemini voices do not reject neutral values with HTTP 400.
+        // Also omit them when SSML already encodes <prosody> so Google does not double-apply rate/pitch.
         var audioConfig = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["audioEncoding"] = encoding,
         };
 
-        var speakingRate = Math.Clamp(cfg.SpeakingRate, 0.25f, 4.0f);
-        if (MathF.Abs(speakingRate - 1.0f) >= 0.001f)
+        if (!useSsml)
         {
-            audioConfig["speakingRate"] = speakingRate;
+            var speakingRate = Math.Clamp(cfg.SpeakingRate, 0.25f, 4.0f);
+            if (MathF.Abs(speakingRate - 1.0f) >= 0.001f)
+            {
+                audioConfig["speakingRate"] = speakingRate;
+            }
+
+            var pitch = Math.Clamp(cfg.Pitch, -20.0f, 20.0f);
+            if (MathF.Abs(pitch) >= 0.001f)
+            {
+                audioConfig["pitch"] = pitch;
+            }
         }
 
-        var pitch = Math.Clamp(cfg.Pitch, -20.0f, 20.0f);
-        if (MathF.Abs(pitch) >= 0.001f)
-        {
-            audioConfig["pitch"] = pitch;
-        }
-
-        var bodyJson = JsonSerializer.Serialize(new
+        return JsonSerializer.Serialize(new
         {
             input,
             voice,
             audioConfig,
         });
+    }
+
+    public async Task<AudioPayload> SynthesizeAsync(
+        string text,
+        SirenSettings settings,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            throw new ArgumentException("TTS text must not be empty.", nameof(text));
+        }
+
+        var cfg = settings.GoogleCloud;
+        var encoding = NormalizeEncoding(cfg.AudioEncoding);
+        var bodyJson = BuildSynthesizeBodyJson(text, cfg);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, SynthesizeEndpoint)
         {

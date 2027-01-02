@@ -49,14 +49,14 @@ public sealed class CactbotPackAndObserverTests
             Assert.False(redirected.Success);
             Assert.Contains("disallowed host", redirected.Message, StringComparison.OrdinalIgnoreCase);
 
-            var validJson = "{\"packVersion\":2,\"cactbotTag\":\"v0.99.0\",\"outputsSha\":\"newsha\",\"acronyms\":[{\"pattern\":\"TBN\",\"replacement\":\"Blackest Night\",\"caseSensitive\":true}],\"directions\":{\"N\":\"north\"},\"knownUppercaseIgnore\":[\"YOU\"]}";
+            var validJson = "{\"packVersion\":3,\"cactbotTag\":\"v0.99.0\",\"outputsSha\":\"newsha\",\"acronyms\":[{\"pattern\":\"TBN\",\"replacement\":\"Blackest Night\",\"caseSensitive\":true}],\"directions\":{\"N\":\"north\"},\"knownUppercaseIgnore\":[\"YOU\"]}";
             using var validClient = new HttpClient(new StubHandler(validJson));
             var goodUpdater = new CactbotNormalizationPackUpdater(validClient, tempDir);
             var ok = await goodUpdater.CheckAndUpdateAsync(embedded, CancellationToken.None);
             Assert.True(ok.Success);
             Assert.True(ok.Updated);
-            Assert.Equal(2, ok.ActivePack.PackVersion);
-            Assert.Equal(2, CactbotNormalizationPack.LoadEffective(tempDir).PackVersion);
+            Assert.Equal(3, ok.ActivePack.PackVersion);
+            Assert.Equal(3, CactbotNormalizationPack.LoadEffective(tempDir).PackVersion);
 
             Assert.True(CactbotNormalizationPackUpdater.IsAllowedPackUri(CactbotNormalizationPackUpdater.DefaultPackUrl));
             Assert.False(CactbotNormalizationPackUpdater.IsAllowedPackUri("https://evil.example/cactbot-normalization.json"));

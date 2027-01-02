@@ -41,7 +41,7 @@ public sealed class AudioDiskCacheVariantTests
             await orchestrator.SynthesizeOrGetCachedAsync("AOE", dedupSettings);
             await orchestrator.SynthesizeOrGetCachedAsync("aoe", dedupSettings);
             Assert.Single(provider.Calls);
-            Assert.Equal("A-O-E", provider.Calls[0]);
+            Assert.Equal("AOE", provider.Calls[0]);
 
             provider.Calls.Clear();
             var variantSettings = new SirenSettings

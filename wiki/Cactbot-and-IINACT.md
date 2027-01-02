@@ -67,7 +67,7 @@ In the **Tracking** tab (or via the quick preset in **Cactbot / IINACT**):
 
 Open the **Pronunciation** tab to normalize callout text before caching and synthesis (shared by both Cactbot and Siren cast-bar callouts, so `AOE`, `AoE`, and `aoe` collapse to a single cached audio file):
 
-- **Acronyms preset:** `AoE`/`AOE`/`aoe` → `A-O-E`, `AoEs` → `A-O-Es`, `KB` → `knockback`, `CW`/`CCW`, `TB`, `MT`/`OT`, `LB`, `DoT`, `LoS`, `HP`, `MP`, `DPS`, and more (seeded from `OverlayPlugin/cactbot`).
+- **Acronyms preset:** `AoE`/`AOE`/`aoe` → `AOE`, `AoEs` → `AOEs`, `KB` → `knockback`, `CW`/`CCW`, `TB`, `MT`/`OT`, `LB`, `DoT`, `LoS`, `HP`, `MP`, `DPS`, and more (seeded from `OverlayPlugin/cactbot`). Use **Custom rules** if you prefer `A O E` or `A-O-E`.
 - **16-point compass directions preset:** expands `NNE`..`NNW`, `NW`/`NE`/`SW`/`SE`, slashed pairs (`N/S`, `E/W`, `S/SW`, `Front/Back`, etc.), and strict uppercase single-letter cardinals (`N`, `S`, `E`, `W`) without corrupting prose or hyphenated tokens like `A-O-E`.
 - **Arrows & symbols preset:** converts `=>` to `, then `, strips leading `<=` / trailing `=>`, converts ` + ` to ` and `, and respects the **Use conjunctions for slashed pairs** toggle (`N/S` → `north or south` vs `north south`).
 - **Custom rules:** override any built-in rule (literal or regex, case-sensitive, whole-word) and preview exact spoken output live.
