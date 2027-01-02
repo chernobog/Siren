@@ -9,4 +9,7 @@
     <RootNamespace>Siren.Core</RootNamespace>
     <AssemblyName>Siren.Core</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\data\cactbot-normalization.json" LogicalName="Siren.Core.Data.cactbot-normalization.json" />
+  </ItemGroup>
 </Project>

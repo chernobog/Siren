@@ -6,11 +6,12 @@ Siren can act as the TTS backend for **Cactbot Raidboss** running inside **IINAC
 
 Open `/siren` and switch to the **Cactbot / IINACT** tab:
 
-1. Check **Enable local Cactbot TTS bridge (127.0.0.1 only)**.
-2. Click **Install / Update `raidboss.js`**.
-3. In IINACT's **Text to Speech** tab, keep **Force Google TTS** unchecked so returning `''` silences IINACT's built-in TTS.
-4. In Cactbot Raidboss settings, set **Default alert output** to **Text and TTS** or **TTS Only**, then reload your Cactbot overlay.
-5. **If using Browsingway:** make sure you are on **Browsingway 2.x** (if only `1.7.2` is installed, opt into testing builds in `/xlplugins` → **Installed Plugins → All** → right-click **Browsingway** → **Receive plugin testing versions**) and append `&SIREN_URL=http://127.0.0.1:47621` (matching your Siren bridge port) to your Raidboss Alerts overlay URL:
+1. Click **Enable Cactbot Setup (1-Click)** — this enables the local bridge, generates a token if missing, starts the listener on `127.0.0.1:<port>`, installs/updates `raidboss.js`, and runs read-only health checks.
+2. Check the **Sibling Plugin Health Checks (Read-Only)** readout:
+   - **`IINACT`:** warns if `ForceGoogleTts` is enabled in `IINACT.json` (uncheck **Force Google TTS** in IINACT so returning `''` silences IINACT's built-in TTS).
+   - **`Browsingway`:** detects legacy Browsingway `1.x` configs and checks whether `raidboss.html` overlay URLs include `SIREN_URL=http://127.0.0.1:<port>`. If missing, click **Copy Fixed URL** and paste it into Browsingway (never edit `Browsingway.json` while loaded because Dalamud overwrites it from memory on save).
+3. In Cactbot Raidboss settings, set **Default alert output** to **Text and TTS** or **TTS Only**, then reload your Cactbot overlay.
+4. **If using Browsingway:** make sure you are on **Browsingway 2.x** (if only `1.7.2` is installed, opt into testing builds in `/xlplugins` → **Installed Plugins → All** → right-click **Browsingway** → **Receive plugin testing versions**) and append `&SIREN_URL=http://127.0.0.1:47621` (matching your Siren bridge port) to your Raidboss Alerts overlay URL:
    ```text
    http://proxy.iinact.com/overlay/cactbot/ui/raidboss/raidboss.html?alerts=1&timeline=0&OVERLAY_WS=ws://127.0.0.1:10501/ws&SIREN_URL=http://127.0.0.1:47621
    ```
@@ -54,10 +55,34 @@ If you only want Siren to act as the TTS backend for **Cactbot** (and optional I
 
 In the **Tracking** tab (or via the quick preset in **Cactbot / IINACT**):
 
+- **Ignore untargetable enemies / objects / NPCs (on by default):** Skips casts from untargetable actors (invisible helper NPCs, props, phase objects). Uncheck if a specific raid casts real mechanics from an untargetable helper actor you want announced.
 - Mute enemy-cast tracking by duty category: **Open World**, **Dungeons**, **Trials**, **Raids**, **Ultimates**, **Deep / Variant Dungeons**, **Field Operations**, and **PvP**.
 - Toggle **High-End Duties only** (Extreme / Savage / Ultimate) or **Interruptible casts only**.
 - Mute individual zones by territory ID (add/remove the current zone directly from the UI).
-- Click **Apply Cactbot Duty Preset** to mute Trials, Raids, and Ultimates while leaving Open World and Dungeons active.
+- Click **Apply Cactbot Duty Preset (Mute Trials / Raids / Ultimates)** to set `MuteInTrials`, `MuteInRaids`, and `MuteInUltimates` on **Siren's enemy cast-bar callouts only**—Open World, Dungeons, and Cactbot's own callouts remain untouched. (If **TTS service only** is already checked, enemy cast-bar callouts are already off everywhere.)
+
+---
+
+## Pronunciation & Abbreviation Normalization
+
+Open the **Pronunciation** tab to normalize callout text before caching and synthesis (shared by both Cactbot and Siren cast-bar callouts, so `AOE`, `AoE`, and `aoe` collapse to a single cached audio file):
+
+- **Acronyms preset:** `AoE`/`AOE`/`aoe` → `A-O-E`, `AoEs` → `A-O-Es`, `KB` → `knockback`, `CW`/`CCW`, `TB`, `MT`/`OT`, `LB`, `DoT`, `LoS`, `HP`, `MP`, `DPS`, and more (seeded from `OverlayPlugin/cactbot`).
+- **16-point compass directions preset:** expands `NNE`..`NNW`, `NW`/`NE`/`SW`/`SE`, slashed pairs (`N/S`, `E/W`, `S/SW`, `Front/Back`, etc.), and strict uppercase single-letter cardinals (`N`, `S`, `E`, `W`) without corrupting prose or hyphenated tokens like `A-O-E`.
+- **Arrows & symbols preset:** converts `=>` to `, then `, strips leading `<=` / trailing `=>`, converts ` + ` to ` and `, and respects the **Use conjunctions for slashed pairs** toggle (`N/S` → `north or south` vs `north south`).
+- **Custom rules:** override any built-in rule (literal or regex, case-sensitive, whole-word) and preview exact spoken output live.
+- **Staying up to date:** click **Check for Pack Updates** to manually fetch the latest reviewed `data/cactbot-normalization.json` from GitHub, and watch **Recently Seen Unhandled Terms (Cactbot)** (in-memory only, never uploaded) for day-1 patch abbreviations.
+
+---
+
+## Inflection Variants & Punctuation Takes
+
+In the **TTS Engine** tab (under disk cache):
+
+- Raise **Inflection variants cached per phrase** (`1–6`, default `1`) to store multiple takes per normalized phrase and rotate them without repeating back-to-back.
+- **Warm extra variants in the background** (default **on**): plays an already-cached take immediately and quietly fetches the next missing take in the background (uncheck for strictly on-demand synthesis).
+- **Vary inflection with trailing punctuation:** replaces trailing `.`/`!`/`?`/`…` per variant using an editable suffix list (default `.`, `!`, `...`, `!!!`, `..`, `!!`) so even deterministic voices produce distinct inflections.
+- Use **Test Next Variant** to audition each slot, and **Re-roll Last Take** to replace a single awkward cached inflection without clearing the whole cache.
 
 ---
 

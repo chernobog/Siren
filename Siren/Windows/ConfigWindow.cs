@@ -43,6 +43,8 @@ public sealed class ConfigWindow : Window, IDisposable
     private readonly GoogleCloudTtsProvider googleCloudProvider;
     private readonly GoogleCloudUsageTracker googleUsageTracker;
     private readonly CactbotTtsBridgeServer cactbotBridge;
+    private readonly CactbotNormalizationPackUpdater packUpdater;
+    private readonly CactbotTermObserver termObserver;
     private readonly Func<ZoneContext> getCurrentZone;
     private readonly Action applyCactbotBridge;
     private readonly Action<string> speakCallback;
@@ -55,11 +57,26 @@ public sealed class ConfigWindow : Window, IDisposable
     private IReadOnlyList<AudioOutputDeviceInfo> cachedDevices;
     private long cachedDiskSizeBytes;
     private string testText = "Tank buster incoming";
+    private string variantSuffixCsv = string.Empty;
+    private int testVariantCursor;
+    private volatile string variantActionMessage = string.Empty;
+    private volatile bool variantActionIsError;
     private string importPath = string.Empty;
     private string importMessage = string.Empty;
     private string cactbotCopyMessage = string.Empty;
     private CactbotScriptInstallStatus? cachedCactbotInstallStatus;
+    private CactbotHealthReport? cachedHealthReport;
     private bool cactbotActionIsError;
+    private string pronunciationPreviewInput = "AoE => Go NE or N/S, dodge KB!";
+    private string newNormPattern = string.Empty;
+    private string newNormReplacement = string.Empty;
+    private bool newNormIsRegex;
+    private bool newNormCaseSensitive = true;
+    private bool newNormWholeWord = true;
+    private string newNormError = string.Empty;
+    private volatile string packUpdateMessage = string.Empty;
+    private volatile bool packUpdateIsError;
+    private volatile bool isCheckingPackUpdate;
     private volatile string speakerFetchMessage = string.Empty;
     private volatile bool isFetchingSpeakers;
     private volatile IReadOnlyList<VoicevoxSpeakerInfo> voicevoxSpeakers = [];
@@ -94,6 +111,8 @@ public sealed class ConfigWindow : Window, IDisposable
         GoogleCloudTtsProvider googleCloudProvider,
         GoogleCloudUsageTracker googleUsageTracker,
         CactbotTtsBridgeServer cactbotBridge,
+        CactbotNormalizationPackUpdater packUpdater,
+        CactbotTermObserver termObserver,
         Func<ZoneContext> getCurrentZone,
         Action applyCactbotBridge,
         Action<string> speakCallback,
@@ -111,11 +130,14 @@ public sealed class ConfigWindow : Window, IDisposable
         this.googleCloudProvider = googleCloudProvider;
         this.googleUsageTracker = googleUsageTracker;
         this.cactbotBridge = cactbotBridge;
+        this.packUpdater = packUpdater;
+        this.termObserver = termObserver;
         this.getCurrentZone = getCurrentZone;
         this.applyCactbotBridge = applyCactbotBridge;
         this.speakCallback = speakCallback;
         this.getLastStatus = getLastStatus;
         this.setStatus = setStatus;
+        this.variantSuffixCsv = string.Join(", ", TextNormalizer.SanitizeSuffixList(configuration.Settings.VariantPunctuationSuffixes));
 
         SizeConstraints = new WindowSizeConstraints
         {
@@ -240,6 +262,14 @@ public sealed class ConfigWindow : Window, IDisposable
             }
         }
 
+        using (var pronTab = ImRaii.TabItem("Pronunciation"))
+        {
+            if (pronTab.Success)
+            {
+                DrawPronunciationTab(s);
+            }
+        }
+
         using (var ttsTab = ImRaii.TabItem("TTS Engine"))
         {
             if (ttsTab.Success)
@@ -298,6 +328,18 @@ public sealed class ConfigWindow : Window, IDisposable
             {
                 s.CombatOnly = combatOnly;
                 changed = true;
+            }
+
+            var ignoreUntargetable = s.IgnoreUntargetable;
+            if (ImGui.Checkbox("Ignore untargetable enemies / objects / NPCs", ref ignoreUntargetable))
+            {
+                s.IgnoreUntargetable = ignoreUntargetable;
+                changed = true;
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip("Skips casts from untargetable actors (invisible helper NPCs, props, phase objects).\nNote: A few raids cast real mechanics from untargetable helper actors; uncheck if you want those back.");
             }
 
             var interruptibleOnly = s.AnnounceInterruptibleOnly;
@@ -875,18 +917,71 @@ public sealed class ConfigWindow : Window, IDisposable
                 changed = true;
             }
 
-            ImGui.TextDisabled($"Current cache size: {cachedDiskSizeBytes / (1024.0 * 1024.0):0.00} MB");
+            var variants = Math.Clamp(s.CacheVariantsPerPhrase, 1, AudioDiskCache.MaxVariants);
+            if (ImGui.SliderInt("Inflection variants cached per phrase", ref variants, 1, AudioDiskCache.MaxVariants))
+            {
+                s.CacheVariantsPerPhrase = variants;
+                changed = true;
+            }
+
+            if (s.CacheVariantsPerPhrase > 1)
+            {
+                var bgWarm = s.BackgroundWarmExtraVariants;
+                if (ImGui.Checkbox("Warm extra variants in the background", ref bgWarm))
+                {
+                    s.BackgroundWarmExtraVariants = bgWarm;
+                    changed = true;
+                }
+
+                if (ImGui.IsItemHovered())
+                {
+                    ImGui.SetTooltip("Checked: plays a cached take immediately and quietly synthesizes the next missing take in the background.\nUnchecked: synthesizes extra takes strictly on demand (no background API calls).");
+                }
+            }
+
+            var punctVars = s.UsePunctuationInflectionVariants;
+            if (ImGui.Checkbox("Vary inflection with trailing punctuation", ref punctVars))
+            {
+                s.UsePunctuationInflectionVariants = punctVars;
+                changed = true;
+            }
+
+            if (s.UsePunctuationInflectionVariants)
+            {
+                if (ImGui.InputText("Variant punctuation suffixes (comma-separated)", ref variantSuffixCsv, 128))
+                {
+                    s.VariantPunctuationSuffixes = TextNormalizer.ParseSuffixCsv(variantSuffixCsv);
+                    changed = true;
+                }
+
+                if (ImGui.IsItemDeactivatedAfterEdit())
+                {
+                    variantSuffixCsv = string.Join(", ", TextNormalizer.SanitizeSuffixList(s.VariantPunctuationSuffixes));
+                }
+
+                ImGui.TextDisabled("Allowed characters: . ! ? … (replaces existing trailing punctuation so takes don't stack).");
+            }
+
+            if (s.CacheVariantsPerPhrase > 1)
+            {
+                using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+                {
+                    ImGui.TextWrapped($"Cold-cache cost note: {s.CacheVariantsPerPhrase} variants can make up to {s.CacheVariantsPerPhrase}x API calls per phrase until slots fill; once cached, playback is free. Trailing punctuation lets both deterministic and generative voices vary inflection.");
+                }
+            }
+
+            ImGui.TextDisabled($"Current cache size: {Interlocked.Read(ref cachedDiskSizeBytes) / (1024.0 * 1024.0):0.00} MB");
             ImGui.SameLine();
             if (ImGui.SmallButton("Refresh##Cache"))
             {
-                cachedDiskSizeBytes = orchestrator.GetCacheSizeBytes();
+                Interlocked.Exchange(ref cachedDiskSizeBytes, orchestrator.GetCacheSizeBytes());
             }
 
             ImGui.SameLine();
             if (ImGui.SmallButton("Clear Cache"))
             {
                 orchestrator.ClearCache();
-                cachedDiskSizeBytes = orchestrator.GetCacheSizeBytes();
+                Interlocked.Exchange(ref cachedDiskSizeBytes, orchestrator.GetCacheSizeBytes());
             }
         }
 
@@ -907,9 +1002,41 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         ImGui.SameLine();
+        if (ImGui.Button("Test Next Variant"))
+        {
+            if (!string.IsNullOrWhiteSpace(testText))
+            {
+                var count = Math.Clamp(s.CacheVariantsPerPhrase, 1, AudioDiskCache.MaxVariants);
+                var idx = testVariantCursor % Math.Max(1, count);
+                testVariantCursor = (idx + 1) % Math.Max(1, count);
+                StartPlaySpecificVariant(testText, idx, s.Clone());
+            }
+        }
+
+        ImGui.SameLine();
+        using (ImRaii.Disabled(orchestrator.LastSpokenTake is null))
+        {
+            if (ImGui.Button("Re-roll Last Take"))
+            {
+                StartRerollLastTake(s.Clone());
+            }
+        }
+
+        ImGui.SameLine();
         if (ImGui.Button("Stop All##TtsTab"))
         {
             orchestrator.StopAll();
+        }
+
+        if (!string.IsNullOrEmpty(variantActionMessage))
+        {
+            var col = variantActionIsError
+                ? new Vector4(1.0f, 0.45f, 0.40f, 1.0f)
+                : new Vector4(0.38f, 0.88f, 0.56f, 1.0f);
+            using (ImRaii.PushColor(ImGuiCol.Text, col))
+            {
+                ImGui.TextWrapped(variantActionMessage);
+            }
         }
     }
 
@@ -1769,6 +1896,74 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.Separator();
         ImGui.TextUnformatted("Automatic Cactbot Setup (raidboss.js)");
 
+        if (ImGui.Button("Enable Cactbot Setup (1-Click)"))
+        {
+            cfg.Enabled = true;
+            if (string.IsNullOrWhiteSpace(cfg.AuthToken))
+            {
+                cfg.AuthToken = CactbotTtsBridgeServer.GenerateAuthToken();
+            }
+
+            saveConfig();
+            applyCactbotBridge();
+
+            var oneClickResult = CactbotUserScriptInstaller.InstallOrUpdate(
+                pluginConfigDir,
+                cfg.Port,
+                cfg.AuthToken,
+                cfg.CustomUserDirectory);
+            cachedCactbotInstallStatus = oneClickResult.Status;
+            cachedHealthReport = CactbotHealthChecker.InspectSiblingConfigs(pluginConfigDir, cfg.Port);
+            cactbotActionIsError = !oneClickResult.Success || !cactbotBridge.IsListening;
+            cactbotCopyMessage = oneClickResult.Success && cactbotBridge.IsListening
+                ? $"1-Click setup complete: bridge listening on 127.0.0.1:{cactbotBridge.BoundPort}. {oneClickResult.Message}"
+                : $"Bridge listening: {cactbotBridge.IsListening}. {oneClickResult.Message}";
+        }
+
+        ImGui.SameLine();
+        ImGui.TextDisabled("(Enables bridge, generates token if missing, starts listener & installs raidboss.js)");
+
+        if (cachedHealthReport is null)
+        {
+            cachedHealthReport = CactbotHealthChecker.InspectSiblingConfigs(pluginConfigDir, cfg.Port);
+        }
+
+        ImGui.Spacing();
+        ImGui.TextUnformatted("Sibling Plugin Health Checks (Read-Only)");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Refresh Checks##CactbotHealth"))
+        {
+            cachedHealthReport = CactbotHealthChecker.InspectSiblingConfigs(pluginConfigDir, cfg.Port);
+        }
+
+        for (var i = 0; i < cachedHealthReport.Items.Count; i++)
+        {
+            var item = cachedHealthReport.Items[i];
+            var healthColor = item.Severity switch
+            {
+                HealthCheckSeverity.Ok => new Vector4(0.38f, 0.88f, 0.56f, 1.0f),
+                HealthCheckSeverity.Warning => new Vector4(0.95f, 0.78f, 0.30f, 1.0f),
+                _ => ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled],
+            };
+
+            using (ImRaii.PushColor(ImGuiCol.Text, healthColor))
+            {
+                ImGui.TextWrapped($"[{item.Component}] {item.Message}");
+            }
+
+            if (!string.IsNullOrEmpty(item.FixedUrl))
+            {
+                if (ImGui.SmallButton($"Copy Fixed URL##HealthFix{i}"))
+                {
+                    ImGui.SetClipboardText(item.FixedUrl);
+                    cactbotActionIsError = false;
+                    cactbotCopyMessage = $"Copied fixed URL for '{item.OverlayName ?? "Raidboss"}' to clipboard. Paste it into Browsingway and reload the overlay.";
+                }
+            }
+        }
+
+        ImGui.Spacing();
+
         if (cachedCactbotInstallStatus is null)
         {
             RefreshCactbotInstallStatus(cfg);
@@ -2001,12 +2196,408 @@ public sealed class ConfigWindow : Window, IDisposable
                 cactbotActionIsError = false;
                 cactbotCopyMessage = "Muted Siren enemy-cast callouts in Trials, Raids, and Ultimates (Open World & Dungeons stay active).";
             }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip("Sets MuteInTrials, MuteInRaids, and MuteInUltimates on Siren's enemy cast-bar callouts only.\nLeaves Open World, Dungeons, and Cactbot's own callouts untouched.\nRedundant when 'TTS service only' is already enabled.");
+            }
+
+            ImGui.TextDisabled("Mutes only Siren's enemy cast-bar callouts in Trials, Raids, and Ultimates (keeps Open World, Dungeons, and Cactbot active).");
         }
 
         if (changed)
         {
             saveConfig();
         }
+    }
+
+    private void DrawPronunciationTab(SirenSettings s)
+    {
+        var norm = s.Normalization;
+        var changed = false;
+
+        var enabled = norm.Enabled;
+        if (ImGui.Checkbox("Enable TTS pronunciation & abbreviation normalization", ref enabled))
+        {
+            norm.Enabled = enabled;
+            changed = true;
+        }
+
+        ImGui.TextDisabled("Applies to BOTH Cactbot callouts and Siren enemy cast-bar callouts before caching, so AOE/AoE/aoe share one cache entry.");
+
+        using (ImRaii.Disabled(!norm.Enabled))
+        {
+            var acronyms = norm.EnableAcronymPreset;
+            if (ImGui.Checkbox("Acronyms preset (AoE -> A-O-E, KB -> knockback, CW/CCW, TB, LB, HP, DPS, etc.)", ref acronyms))
+            {
+                norm.EnableAcronymPreset = acronyms;
+                changed = true;
+            }
+
+            var directions = norm.EnableDirectionPreset;
+            if (ImGui.Checkbox("16-point compass directions preset (NE -> northeast, N -> north, NNE, N/S, etc.)", ref directions))
+            {
+                norm.EnableDirectionPreset = directions;
+                changed = true;
+            }
+
+            var symbols = norm.EnableSymbolPreset;
+            if (ImGui.Checkbox("Arrows & symbols preset (=> -> ', then', strip edge <= / =>, + -> and, /)", ref symbols))
+            {
+                norm.EnableSymbolPreset = symbols;
+                changed = true;
+            }
+
+            var conjunctions = norm.UseConjunctions;
+            if (ImGui.Checkbox("Use conjunctions for slashed pairs (N/S -> 'north or south' instead of 'north south')", ref conjunctions))
+            {
+                norm.UseConjunctions = conjunctions;
+                changed = true;
+            }
+
+            var observe = norm.TrackUnhandledCactbotTerms;
+            if (ImGui.Checkbox("Observe unhandled Cactbot abbreviations locally (in-memory only, never uploaded)", ref observe))
+            {
+                norm.TrackUnhandledCactbotTerms = observe;
+                changed = true;
+            }
+
+            ImGui.Separator();
+            ImGui.TextUnformatted("Live Preview");
+            ImGui.InputText("Sample input##NormPreview", ref pronunciationPreviewInput, 256);
+            var previewResult = orchestrator.Normalizer.NormalizeWithTrace(pronunciationPreviewInput, norm);
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(0.38f, 0.88f, 0.56f, 1.0f)))
+            {
+                ImGui.TextWrapped($"Spoken output: {previewResult.Output}");
+            }
+
+            if (previewResult.AppliedRules.Count > 0)
+            {
+                ImGui.TextDisabled($"Rules matched: {string.Join(" | ", previewResult.AppliedRules)}");
+            }
+
+            if (ImGui.Button("Test Speak Preview##NormPreview"))
+            {
+                if (!string.IsNullOrWhiteSpace(pronunciationPreviewInput))
+                {
+                    speakCallback(pronunciationPreviewInput);
+                }
+            }
+
+            if (s.UsePunctuationInflectionVariants && s.CacheVariantsPerPhrase > 1)
+            {
+                ImGui.Spacing();
+                ImGui.TextDisabled("Trailing punctuation variant previews:");
+                var count = Math.Clamp(s.CacheVariantsPerPhrase, 1, AudioDiskCache.MaxVariants);
+                for (var i = 0; i < count; i++)
+                {
+                    var rendered = TtsOrchestrator.RenderTextForVariant(previewResult.Output, i, s);
+                    ImGui.TextDisabled($"  Take {i + 1}: {rendered}");
+                }
+            }
+
+            ImGui.Separator();
+            ImGui.TextUnformatted("Custom Rules (override built-in presets)");
+            ImGui.InputText("Match pattern##NewNormPat", ref newNormPattern, TextNormalizer.MaxRuleFieldLength);
+            ImGui.InputText("Spoken replacement##NewNormRep", ref newNormReplacement, TextNormalizer.MaxRuleFieldLength);
+            ImGui.Checkbox("Regex##NewNormRegex", ref newNormIsRegex);
+            ImGui.SameLine();
+            ImGui.Checkbox("Case sensitive##NewNormCase", ref newNormCaseSensitive);
+            ImGui.SameLine();
+            using (ImRaii.Disabled(newNormIsRegex))
+            {
+                ImGui.Checkbox("Whole word##NewNormWord", ref newNormWholeWord);
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Add Rule##NewNormAdd"))
+            {
+                var trimmed = newNormPattern.Trim();
+                if (string.IsNullOrEmpty(trimmed))
+                {
+                    newNormError = "Pattern cannot be empty.";
+                }
+                else if (norm.CustomRules.Count >= TextNormalizer.MaxCustomRules)
+                {
+                    newNormError = $"Maximum of {TextNormalizer.MaxCustomRules} custom rules reached.";
+                }
+                else
+                {
+                    var candidate = new TtsNormalizationRule
+                    {
+                        Enabled = true,
+                        Pattern = trimmed,
+                        Replacement = newNormReplacement,
+                        IsRegex = newNormIsRegex,
+                        CaseSensitive = newNormCaseSensitive,
+                        WholeWord = !newNormIsRegex && newNormWholeWord,
+                    };
+
+                    if (candidate.IsRegex && TextNormalizer.TryCompileCustomRule(candidate) is null)
+                    {
+                        newNormError = "Invalid regular expression.";
+                    }
+                    else
+                    {
+                        norm.CustomRules.Add(candidate);
+                        newNormPattern = string.Empty;
+                        newNormReplacement = string.Empty;
+                        newNormError = string.Empty;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(newNormError))
+            {
+                using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(1.0f, 0.45f, 0.40f, 1.0f)))
+                {
+                    ImGui.TextWrapped(newNormError);
+                }
+            }
+
+            for (var i = 0; i < norm.CustomRules.Count; i++)
+            {
+                using var id = ImRaii.PushId($"normrule_{i}");
+                var rule = norm.CustomRules[i];
+
+                var rEnabled = rule.Enabled;
+                if (ImGui.Checkbox("##en", ref rEnabled))
+                {
+                    rule.Enabled = rEnabled;
+                    changed = true;
+                }
+
+                ImGui.SameLine();
+                ImGui.SetNextItemWidth(160);
+                var rPat = rule.Pattern;
+                if (ImGui.InputText("##pat", ref rPat, TextNormalizer.MaxRuleFieldLength))
+                {
+                    rule.Pattern = rPat;
+                    changed = true;
+                }
+
+                ImGui.SameLine();
+                ImGui.TextUnformatted("->");
+                ImGui.SameLine();
+                ImGui.SetNextItemWidth(180);
+                var rRep = rule.Replacement;
+                if (ImGui.InputText("##rep", ref rRep, TextNormalizer.MaxRuleFieldLength))
+                {
+                    rule.Replacement = rRep;
+                    changed = true;
+                }
+
+                ImGui.SameLine();
+                ImGui.TextDisabled(rule.IsRegex ? "[rx]" : rule.CaseSensitive ? "[Cs]" : "[ci]");
+                ImGui.SameLine();
+                using (ImRaii.Disabled(i == 0))
+                {
+                    if (ImGui.SmallButton("^"))
+                    {
+                        (norm.CustomRules[i - 1], norm.CustomRules[i]) = (norm.CustomRules[i], norm.CustomRules[i - 1]);
+                        changed = true;
+                        break;
+                    }
+                }
+
+                ImGui.SameLine();
+                using (ImRaii.Disabled(i == norm.CustomRules.Count - 1))
+                {
+                    if (ImGui.SmallButton("v"))
+                    {
+                        (norm.CustomRules[i + 1], norm.CustomRules[i]) = (norm.CustomRules[i], norm.CustomRules[i + 1]);
+                        changed = true;
+                        break;
+                    }
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Remove"))
+                {
+                    norm.CustomRules.RemoveAt(i);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        ImGui.Separator();
+        var activePack = orchestrator.Normalizer.ActivePack;
+        ImGui.TextUnformatted($"Cactbot Normalization Pack: v{activePack.PackVersion} (Cactbot {activePack.CactbotTag})");
+        ImGui.SameLine();
+        using (ImRaii.Disabled(isCheckingPackUpdate))
+        {
+            if (ImGui.Button(isCheckingPackUpdate ? "Checking..." : "Check for Pack Updates"))
+            {
+                StartPackUpdateCheck();
+            }
+        }
+
+        if (!string.IsNullOrEmpty(packUpdateMessage))
+        {
+            var col = packUpdateIsError
+                ? new Vector4(1.0f, 0.45f, 0.40f, 1.0f)
+                : new Vector4(0.38f, 0.88f, 0.56f, 1.0f);
+            using (ImRaii.PushColor(ImGuiCol.Text, col))
+            {
+                ImGui.TextWrapped(packUpdateMessage);
+            }
+        }
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("Recently Seen Unhandled Terms (Cactbot)");
+        var observed = termObserver.GetSnapshot();
+        if (observed.Count == 0)
+        {
+            ImGui.TextDisabled("No unhandled abbreviations observed yet this session.");
+        }
+        else
+        {
+            if (ImGui.SmallButton("Clear Observed"))
+            {
+                termObserver.Clear();
+            }
+
+            foreach (var item in observed.Take(30))
+            {
+                using var id = ImRaii.PushId($"obs_{item.Term}");
+                ImGui.TextUnformatted($"{item.Term} ({item.Count}x)");
+                ImGui.SameLine();
+                if (ImGui.SmallButton("+ Add Rule"))
+                {
+                    newNormPattern = item.Term;
+                    newNormReplacement = string.Empty;
+                    newNormIsRegex = false;
+                    newNormCaseSensitive = true;
+                    newNormWholeWord = true;
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Ignore"))
+                {
+                    if (!norm.IgnoredTerms.Contains(item.Term, StringComparer.OrdinalIgnoreCase))
+                    {
+                        norm.IgnoredTerms.Add(item.Term);
+                        changed = true;
+                    }
+
+                    termObserver.Remove(item.Term);
+                }
+            }
+        }
+
+        if (changed)
+        {
+            saveConfig();
+        }
+    }
+
+    private void StartPackUpdateCheck()
+    {
+        if (isCheckingPackUpdate)
+        {
+            return;
+        }
+
+        isCheckingPackUpdate = true;
+        packUpdateIsError = false;
+        packUpdateMessage = "Checking GitHub for updated Cactbot normalization pack...";
+        var current = orchestrator.Normalizer.ActivePack;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var result = await packUpdater.CheckAndUpdateAsync(current, disposeCts.Token).ConfigureAwait(false);
+                if (result.Updated)
+                {
+                    orchestrator.Normalizer.UpdatePack(result.ActivePack);
+                    termObserver.UpdatePack(result.ActivePack);
+                }
+
+                packUpdateIsError = !result.Success;
+                packUpdateMessage = result.Message;
+            }
+            catch (OperationCanceledException)
+            {
+                packUpdateMessage = string.Empty;
+            }
+            catch (Exception ex)
+            {
+                packUpdateIsError = true;
+                packUpdateMessage = $"Pack check error: {TextSanitizer.SanitizeText(ex.Message)}";
+            }
+            finally
+            {
+                isCheckingPackUpdate = false;
+            }
+        });
+    }
+
+    private void StartPlaySpecificVariant(string text, int variantIndex, SirenSettings settingsSnapshot)
+    {
+        variantActionIsError = false;
+        variantActionMessage = $"Playing take {variantIndex + 1}...";
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var payload = await orchestrator.SynthesizeSpecificVariantAsync(text, settingsSnapshot, variantIndex, disposeCts.Token).ConfigureAwait(false);
+                var opts = new AudioPlaybackOptions(
+                    settingsSnapshot.OutputDeviceNumber,
+                    Math.Clamp(settingsSnapshot.Volume, 0.0f, 1.5f),
+                    QueueSpeech: false);
+                await audioPlayer.PlayAsync(payload, opts, disposeCts.Token).ConfigureAwait(false);
+                variantActionIsError = false;
+                variantActionMessage = $"Played take {variantIndex + 1}.";
+            }
+            catch (OperationCanceledException)
+            {
+                variantActionMessage = string.Empty;
+            }
+            catch (Exception ex)
+            {
+                variantActionIsError = true;
+                variantActionMessage = $"Variant playback error: {TextSanitizer.SanitizeText(ex.Message)}";
+            }
+        });
+    }
+
+    private void StartRerollLastTake(SirenSettings settingsSnapshot)
+    {
+        variantActionIsError = false;
+        variantActionMessage = "Re-rolling last take...";
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var payload = await orchestrator.RerollLastTakeAsync(settingsSnapshot, disposeCts.Token).ConfigureAwait(false);
+                if (payload is null)
+                {
+                    variantActionMessage = "No recent take to re-roll.";
+                    return;
+                }
+
+                var opts = new AudioPlaybackOptions(
+                    settingsSnapshot.OutputDeviceNumber,
+                    Math.Clamp(settingsSnapshot.Volume, 0.0f, 1.5f),
+                    QueueSpeech: false);
+                await audioPlayer.PlayAsync(payload, opts, disposeCts.Token).ConfigureAwait(false);
+                Interlocked.Exchange(ref cachedDiskSizeBytes, orchestrator.GetCacheSizeBytes());
+                variantActionIsError = false;
+                variantActionMessage = "Re-rolled and cached a fresh take.";
+            }
+            catch (OperationCanceledException)
+            {
+                variantActionMessage = string.Empty;
+            }
+            catch (Exception ex)
+            {
+                variantActionIsError = true;
+                variantActionMessage = $"Re-roll error: {TextSanitizer.SanitizeText(ex.Message)}";
+            }
+        });
     }
 
     private void AddOrUpdateActionIdMute(SirenSettings s, uint actionId)

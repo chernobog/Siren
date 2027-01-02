@@ -24,7 +24,8 @@ public sealed record SpeakRequest(
     SpeechPriority Priority = SpeechPriority.High,
     TimeSpan LeadDelay = default,
     DateTimeOffset? ExpiresAtUtc = null,
-    Func<bool>? IsStillRelevant = null)
+    Func<bool>? IsStillRelevant = null,
+    bool FromCactbot = false)
 {
     public bool IsExpired(DateTimeOffset nowUtc)
     {
@@ -37,9 +38,17 @@ public sealed record SpeakRequest(
     }
 }
 
+public sealed record SpokenTakeKey(
+    string ProviderId,
+    string CacheKey,
+    string NormalizedText,
+    int VariantIndex,
+    string? VariantTag);
+
 public sealed class TtsOrchestrator : IDisposable
 {
     public const int MaxConcurrentSyntheses = 8;
+    private const int MaxTrackedPhraseVariants = 1024;
 
     private readonly IReadOnlyDictionary<TtsProviderType, ITtsProvider> providers;
     private readonly AudioDiskCache diskCache;
@@ -47,14 +56,20 @@ public sealed class TtsOrchestrator : IDisposable
     private readonly ITtsUsageObserver? usageObserver;
     private readonly Func<DateTimeOffset> clock;
     private readonly Func<TimeSpan, CancellationToken, Task> delayAsync;
+    private readonly TextNormalizer textNormalizer;
+    private readonly CactbotTermObserver? termObserver;
     private readonly ConcurrentDictionary<string, Task<AudioPayload>> inFlight = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim synthesisGate = new(MaxConcurrentSyntheses, MaxConcurrentSyntheses);
+    private readonly SemaphoreSlim warmUpGate = new(1, 1);
     private readonly CancellationTokenSource shutdownCts = new();
     private readonly object playbackLock = new();
+    private readonly object variantLock = new();
+    private readonly Dictionary<string, int> lastPlayedVariantByPhrase = new(StringComparer.Ordinal);
     private readonly List<QueuedTurn> waitQueue = [];
     private readonly List<TaskCompletionSource> highIdleWaiters = [];
     private readonly HashSet<NormalTurnState> activeNormalOverlaps = [];
 
+    private SpokenTakeKey? lastSpokenTake;
     private int pendingHighCount;
     private PlaybackSlot? activeSlot;
     private DateTimeOffset nextAllowedStartUtc = DateTimeOffset.MinValue;
@@ -67,7 +82,9 @@ public sealed class TtsOrchestrator : IDisposable
         IAudioPlayer audioPlayer,
         ITtsUsageObserver? usageObserver = null,
         Func<DateTimeOffset>? clock = null,
-        Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
+        Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
+        TextNormalizer? textNormalizer = null,
+        CactbotTermObserver? termObserver = null)
     {
         ArgumentNullException.ThrowIfNull(providers);
         this.providers = providers.ToDictionary(p => p.Type);
@@ -76,6 +93,23 @@ public sealed class TtsOrchestrator : IDisposable
         this.usageObserver = usageObserver;
         this.clock = clock ?? (() => DateTimeOffset.UtcNow);
         this.delayAsync = delayAsync ?? Task.Delay;
+        this.textNormalizer = textNormalizer ?? new TextNormalizer();
+        this.termObserver = termObserver;
+    }
+
+    public TextNormalizer Normalizer => textNormalizer;
+
+    public CactbotTermObserver? TermObserver => termObserver;
+
+    public SpokenTakeKey? LastSpokenTake
+    {
+        get
+        {
+            lock (variantLock)
+            {
+                return lastSpokenTake;
+            }
+        }
     }
 
     public ITtsProvider GetActiveProvider(TtsProviderType providerType)
@@ -88,10 +122,17 @@ public sealed class TtsOrchestrator : IDisposable
         return provider;
     }
 
+    public Task<AudioPayload> SynthesizeOrGetCachedAsync(
+        string text,
+        SirenSettings settings,
+        CancellationToken ct = default) =>
+        SynthesizeOrGetCachedAsync(text, settings, ct, fromCactbot: false);
+
     public async Task<AudioPayload> SynthesizeOrGetCachedAsync(
         string text,
         SirenSettings settings,
-        CancellationToken ct = default)
+        CancellationToken ct,
+        bool fromCactbot)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -106,23 +147,193 @@ public sealed class TtsOrchestrator : IDisposable
             throw new ArgumentException($"Text exceeds maximum allowed length of {TextSanitizer.MaxTtsTextLength} characters.", nameof(text));
         }
 
+        if (fromCactbot)
+        {
+            termObserver?.Observe(text, settings.Normalization, clock());
+        }
+
+        var normalizedText = textNormalizer.Normalize(text, settings.Normalization);
+        if (string.IsNullOrWhiteSpace(normalizedText))
+        {
+            throw new ArgumentException("Text must not be empty after normalization.", nameof(text));
+        }
+
         var provider = GetActiveProvider(settings.ActiveProvider);
         var providerId = provider.Type.ToString();
         var cacheKey = provider.GetCacheKey(settings);
-        var dedupKey = $"{providerId}\0{cacheKey}\0{text}";
+        var maxVariants = settings.EnableDiskCache
+            ? Math.Clamp(settings.CacheVariantsPerPhrase, 1, AudioDiskCache.MaxVariants)
+            : 1;
+        var variantTag = ComputeVariantTag(settings);
+        var phraseKey = $"{providerId}\0{cacheKey}\0{normalizedText}";
 
-        if (settings.EnableDiskCache)
+        if (maxVariants == 1)
         {
-            var cached = await diskCache.TryGetAsync(providerId, cacheKey, text, ct).ConfigureAwait(false);
-            if (cached is not null)
+            return await FetchOrCacheVariantAsync(
+                provider,
+                providerId,
+                cacheKey,
+                normalizedText,
+                variantIndex: 0,
+                variantTag: null,
+                settings,
+                ct).ConfigureAwait(false);
+        }
+
+        var cachedSlots = new List<int>(maxVariants);
+        var missingSlots = new List<int>(maxVariants);
+        for (var i = 0; i < maxVariants; i++)
+        {
+            var tag = i == 0 ? null : variantTag;
+            if (diskCache.Exists(providerId, cacheKey, normalizedText, i, tag))
             {
-                NotifyCacheHit(provider.Type, text, settings);
-                return cached;
+                cachedSlots.Add(i);
+            }
+            else
+            {
+                missingSlots.Add(i);
             }
         }
 
-        var task = inFlight.GetOrAdd(dedupKey, _ => FetchAndCacheAsync(provider, providerId, cacheKey, text, settings, dedupKey));
-        return await task.WaitAsync(ct).ConfigureAwait(false);
+        int chosenSlot;
+        int? backgroundWarmSlot = null;
+        var shouldFetchChosenOnDemand = false;
+
+        lock (variantLock)
+        {
+            var hasLast = lastPlayedVariantByPhrase.TryGetValue(phraseKey, out var lastSlot);
+            if (cachedSlots.Count == 0)
+            {
+                chosenSlot = 0;
+                shouldFetchChosenOnDemand = true;
+            }
+            else if (!settings.BackgroundWarmExtraVariants && missingSlots.Count > 0 && hasLast && lastSlot == cachedSlots[^1])
+            {
+                chosenSlot = missingSlots[0];
+                shouldFetchChosenOnDemand = true;
+            }
+            else
+            {
+                chosenSlot = SelectNextSlot(cachedSlots, hasLast ? lastSlot : -1);
+                if (settings.BackgroundWarmExtraVariants && missingSlots.Count > 0)
+                {
+                    backgroundWarmSlot = missingSlots[0];
+                }
+            }
+
+            RecordVariantLocked(phraseKey, chosenSlot);
+            lastSpokenTake = new SpokenTakeKey(providerId, cacheKey, normalizedText, chosenSlot, chosenSlot == 0 ? null : variantTag);
+        }
+
+        var chosenTag = chosenSlot == 0 ? null : variantTag;
+        AudioPayload payload;
+        if (shouldFetchChosenOnDemand)
+        {
+            payload = await FetchOrCacheVariantAsync(
+                provider,
+                providerId,
+                cacheKey,
+                normalizedText,
+                chosenSlot,
+                chosenTag,
+                settings,
+                ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var cached = await diskCache.TryGetAsync(providerId, cacheKey, normalizedText, ct, chosenSlot, chosenTag).ConfigureAwait(false);
+            if (cached is not null)
+            {
+                var spokenText = RenderTextForVariant(normalizedText, chosenSlot, settings);
+                NotifyCacheHit(provider.Type, spokenText, settings);
+                payload = cached;
+            }
+            else
+            {
+                payload = await FetchOrCacheVariantAsync(
+                    provider,
+                    providerId,
+                    cacheKey,
+                    normalizedText,
+                    chosenSlot,
+                    chosenTag,
+                    settings,
+                    ct).ConfigureAwait(false);
+            }
+        }
+
+        if (backgroundWarmSlot is int warmSlot && !disposed && !shutdownCts.IsCancellationRequested)
+        {
+            ScheduleBackgroundWarmUp(provider, providerId, cacheKey, normalizedText, warmSlot, warmSlot == 0 ? null : variantTag, settings.Clone());
+        }
+
+        return payload;
+    }
+
+    public async Task<AudioPayload> SynthesizeSpecificVariantAsync(
+        string text,
+        SirenSettings settings,
+        int variantIndex,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ObjectDisposedException.ThrowIf(disposed, this);
+
+        var normalizedText = textNormalizer.Normalize(text, settings.Normalization);
+        if (string.IsNullOrWhiteSpace(normalizedText))
+        {
+            throw new ArgumentException("Text must not be empty after normalization.", nameof(text));
+        }
+
+        var clamped = Math.Clamp(variantIndex, 0, AudioDiskCache.MaxVariants - 1);
+        var provider = GetActiveProvider(settings.ActiveProvider);
+        var providerId = provider.Type.ToString();
+        var cacheKey = provider.GetCacheKey(settings);
+        var variantTag = clamped == 0 ? null : ComputeVariantTag(settings);
+        var phraseKey = $"{providerId}\0{cacheKey}\0{normalizedText}";
+
+        lock (variantLock)
+        {
+            RecordVariantLocked(phraseKey, clamped);
+            lastSpokenTake = new SpokenTakeKey(providerId, cacheKey, normalizedText, clamped, variantTag);
+        }
+
+        return await FetchOrCacheVariantAsync(provider, providerId, cacheKey, normalizedText, clamped, variantTag, settings, ct).ConfigureAwait(false);
+    }
+
+    public async Task<AudioPayload?> RerollLastTakeAsync(SirenSettings settings, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ObjectDisposedException.ThrowIf(disposed, this);
+
+        var last = LastSpokenTake;
+        if (last is null)
+        {
+            return null;
+        }
+
+        var provider = GetActiveProvider(settings.ActiveProvider);
+        var providerId = provider.Type.ToString();
+        var cacheKey = provider.GetCacheKey(settings);
+        var slotTag = last.VariantIndex == 0 ? null : last.VariantTag;
+
+        diskCache.DeleteVariant(last.ProviderId, last.CacheKey, last.NormalizedText, last.VariantIndex, slotTag);
+        if (!string.Equals(providerId, last.ProviderId, StringComparison.Ordinal)
+            || !string.Equals(cacheKey, last.CacheKey, StringComparison.Ordinal))
+        {
+            diskCache.DeleteVariant(providerId, cacheKey, last.NormalizedText, last.VariantIndex, slotTag);
+        }
+
+        return await FetchOrCacheVariantAsync(
+            provider,
+            providerId,
+            cacheKey,
+            last.NormalizedText,
+            last.VariantIndex,
+            last.VariantIndex == 0 ? null : ComputeVariantTag(settings),
+            settings,
+            ct,
+            bypassCacheRead: true).ConfigureAwait(false);
     }
 
     public Task SpeakAsync(
@@ -235,6 +446,7 @@ public sealed class TtsOrchestrator : IDisposable
         shutdownCts.Cancel();
         shutdownCts.Dispose();
         synthesisGate.Dispose();
+        warmUpGate.Dispose();
     }
 
     private async Task<SpeakOutcome> SpeakHighAsync(
@@ -292,7 +504,7 @@ public sealed class TtsOrchestrator : IDisposable
 
         try
         {
-            var payload = await SynthesizeOrGetCachedAsync(request.Text, settings, ct).ConfigureAwait(false);
+            var payload = await SynthesizeOrGetCachedAsync(request.Text, settings, ct, request.FromCactbot).ConfigureAwait(false);
 
             if (!serialize)
             {
@@ -772,11 +984,208 @@ public sealed class TtsOrchestrator : IDisposable
         }
     }
 
+    private async Task<AudioPayload> FetchOrCacheVariantAsync(
+        ITtsProvider provider,
+        string providerId,
+        string cacheKey,
+        string normalizedText,
+        int variantIndex,
+        string? variantTag,
+        SirenSettings settings,
+        CancellationToken ct,
+        bool bypassCacheRead = false)
+    {
+        var slotTag = variantIndex == 0 ? null : variantTag;
+        var spokenText = RenderTextForVariant(normalizedText, variantIndex, settings);
+        var dedupKey = variantIndex == 0
+            ? $"{providerId}\0{cacheKey}\0{normalizedText}"
+            : $"{providerId}\0{cacheKey}\0{normalizedText}\0v{variantIndex}\0{slotTag}";
+
+        if (!bypassCacheRead && settings.EnableDiskCache)
+        {
+            var cached = await diskCache.TryGetAsync(providerId, cacheKey, normalizedText, ct, variantIndex, slotTag).ConfigureAwait(false);
+            if (cached is not null)
+            {
+                NotifyCacheHit(provider.Type, spokenText, settings);
+                lock (variantLock)
+                {
+                    lastSpokenTake = new SpokenTakeKey(providerId, cacheKey, normalizedText, variantIndex, slotTag);
+                }
+
+                return cached;
+            }
+        }
+
+        Task<AudioPayload> task;
+        if (bypassCacheRead)
+        {
+            task = FetchAndCacheAsync(provider, providerId, cacheKey, normalizedText, spokenText, variantIndex, slotTag, settings, dedupKey);
+        }
+        else
+        {
+            task = inFlight.GetOrAdd(
+                dedupKey,
+                _ => FetchAndCacheAsync(provider, providerId, cacheKey, normalizedText, spokenText, variantIndex, slotTag, settings, dedupKey));
+        }
+
+        AudioPayload payload;
+        try
+        {
+            payload = await task.WaitAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (task.IsCompleted)
+            {
+                inFlight.TryRemove(new KeyValuePair<string, Task<AudioPayload>>(dedupKey, task));
+            }
+        }
+
+        lock (variantLock)
+        {
+            lastSpokenTake = new SpokenTakeKey(providerId, cacheKey, normalizedText, variantIndex, slotTag);
+        }
+
+        return payload;
+    }
+
+    private void ScheduleBackgroundWarmUp(
+        ITtsProvider provider,
+        string providerId,
+        string cacheKey,
+        string normalizedText,
+        int variantIndex,
+        string? variantTag,
+        SirenSettings settingsSnapshot)
+    {
+        var slotTag = variantIndex == 0 ? null : variantTag;
+        var dedupKey = $"{providerId}\0{cacheKey}\0{normalizedText}\0v{variantIndex}\0{slotTag}";
+        if (inFlight.ContainsKey(dedupKey))
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!await warmUpGate.WaitAsync(0, shutdownCts.Token).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+            {
+                return;
+            }
+
+            try
+            {
+                if (disposed || shutdownCts.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (diskCache.Exists(providerId, cacheKey, normalizedText, variantIndex, slotTag))
+                {
+                    return;
+                }
+
+                var spokenText = RenderTextForVariant(normalizedText, variantIndex, settingsSnapshot);
+                var task = inFlight.GetOrAdd(
+                    dedupKey,
+                    _ => FetchAndCacheAsync(provider, providerId, cacheKey, normalizedText, spokenText, variantIndex, slotTag, settingsSnapshot, dedupKey));
+                try
+                {
+                    await task.ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (task.IsCompleted)
+                    {
+                        inFlight.TryRemove(new KeyValuePair<string, Task<AudioPayload>>(dedupKey, task));
+                    }
+                }
+            }
+            catch
+            {
+                // Background warm-up is strictly best-effort and must never crash the plugin.
+            }
+            finally
+            {
+                try
+                {
+                    warmUpGate.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Orchestrator disposed during warm-up.
+                }
+            }
+        });
+    }
+
+    private static int SelectNextSlot(List<int> cachedSlots, int lastSlot)
+    {
+        if (cachedSlots.Count == 1)
+        {
+            return cachedSlots[0];
+        }
+
+        foreach (var slot in cachedSlots)
+        {
+            if (slot > lastSlot)
+            {
+                return slot;
+            }
+        }
+
+        return cachedSlots[0];
+    }
+
+    private void RecordVariantLocked(string phraseKey, int slot)
+    {
+        if (lastPlayedVariantByPhrase.Count >= MaxTrackedPhraseVariants && !lastPlayedVariantByPhrase.ContainsKey(phraseKey))
+        {
+            lastPlayedVariantByPhrase.Clear();
+        }
+
+        lastPlayedVariantByPhrase[phraseKey] = slot;
+    }
+
+    public static string RenderTextForVariant(string normalizedText, int variantIndex, SirenSettings settings)
+    {
+        if (variantIndex <= 0 || !settings.UsePunctuationInflectionVariants)
+        {
+            return normalizedText;
+        }
+
+        var suffixes = TextNormalizer.SanitizeSuffixList(settings.VariantPunctuationSuffixes);
+        var suffix = suffixes[(variantIndex - 1) % suffixes.Count];
+        return TextNormalizer.ApplyVariantPunctuation(normalizedText, suffix);
+    }
+
+    public static string? ComputeVariantTag(SirenSettings settings)
+    {
+        if (!settings.UsePunctuationInflectionVariants)
+        {
+            return null;
+        }
+
+        var suffixes = TextNormalizer.SanitizeSuffixList(settings.VariantPunctuationSuffixes);
+        var raw = "p:" + string.Join("|", suffixes);
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw));
+        return Convert.ToHexStringLower(hash)[..8];
+    }
+
     private async Task<AudioPayload> FetchAndCacheAsync(
         ITtsProvider provider,
         string providerId,
         string cacheKey,
-        string text,
+        string normalizedText,
+        string spokenText,
+        int variantIndex,
+        string? variantTag,
         SirenSettings settings,
         string dedupKey)
     {
@@ -800,12 +1209,19 @@ public sealed class TtsOrchestrator : IDisposable
                 await synthesisGate.WaitAsync(linkedCts.Token).ConfigureAwait(false);
                 try
                 {
-                    var payload = await provider.SynthesizeAsync(text, settings, linkedCts.Token).ConfigureAwait(false);
-                    NotifySynthesisCompleted(provider.Type, text, settings, payload);
+                    var payload = await provider.SynthesizeAsync(spokenText, settings, linkedCts.Token).ConfigureAwait(false);
+                    NotifySynthesisCompleted(provider.Type, spokenText, settings, payload);
 
                     if (settings.EnableDiskCache)
                     {
-                        diskCache.Store(providerId, cacheKey, text, payload, settings.MaxDiskCacheMegabytes);
+                        diskCache.Store(
+                            providerId,
+                            cacheKey,
+                            normalizedText,
+                            payload,
+                            settings.MaxDiskCacheMegabytes,
+                            variantIndex,
+                            variantTag);
                     }
 
                     return payload;
