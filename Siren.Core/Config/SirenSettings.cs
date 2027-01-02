@@ -61,6 +61,13 @@ public sealed class GoogleCloudTtsConfig
     public string AudioEncoding { get; set; } = "LINEAR16";
     public float SpeakingRate { get; set; } = 1.0f;
     public float Pitch { get; set; } = 0.0f;
+    public bool UseSeparateCastBarProfile { get; set; }
+    public string CastBarStylePrompt { get; set; } = string.Empty;
+    public float CastBarSpeakingRate { get; set; } = 1.0f;
+    public float CastBarPitch { get; set; } = 0.0f;
+    public bool UseSsmlForClassicVoices { get; set; }
+    public string SsmlEmphasisLevel { get; set; } = "moderate";
+    public int SsmlTrailingBreakMs { get; set; }
 }
 
 public sealed class AmazonPollyTtsConfig
@@ -321,6 +328,13 @@ public sealed class SirenSettings
             AudioEncoding = GoogleCloud.AudioEncoding,
             SpeakingRate = GoogleCloud.SpeakingRate,
             Pitch = GoogleCloud.Pitch,
+            UseSeparateCastBarProfile = GoogleCloud.UseSeparateCastBarProfile,
+            CastBarStylePrompt = GoogleCloud.CastBarStylePrompt,
+            CastBarSpeakingRate = GoogleCloud.CastBarSpeakingRate,
+            CastBarPitch = GoogleCloud.CastBarPitch,
+            UseSsmlForClassicVoices = GoogleCloud.UseSsmlForClassicVoices,
+            SsmlEmphasisLevel = GoogleCloud.SsmlEmphasisLevel,
+            SsmlTrailingBreakMs = GoogleCloud.SsmlTrailingBreakMs,
         },
         AmazonPolly = new AmazonPollyTtsConfig
         {

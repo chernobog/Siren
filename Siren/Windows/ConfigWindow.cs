@@ -1453,6 +1453,18 @@ public sealed class ConfigWindow : Window, IDisposable
                 changed = true;
             }
 
+            ImGui.TextDisabled("Tone presets:");
+            for (var p = 0; p < GoogleCloudTtsProvider.TonePresets.Count; p++)
+            {
+                var (label, presetPrompt) = GoogleCloudTtsProvider.TonePresets[p];
+                ImGui.SameLine();
+                if (ImGui.SmallButton($"{label}##GoogleTone{p}"))
+                {
+                    cfg.StylePrompt = presetPrompt;
+                    changed = true;
+                }
+            }
+
             using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
             {
                 ImGui.TextWrapped("Gemini-TTS uses token billing (no free tier) and may require OAuth + roles/aiplatform.user if an API key is rejected.");
@@ -1485,6 +1497,88 @@ public sealed class ConfigWindow : Window, IDisposable
             using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
             {
                 ImGui.TextWrapped("Note: Chirp / Journey / Studio voices do not support pitch adjustment; keep Pitch at 0.0.");
+            }
+        }
+
+        var supportsSsml = GoogleCloudTtsProvider.SupportsSsml(cfg.VoiceName);
+        if (supportsSsml)
+        {
+            var useSsml = cfg.UseSsmlForClassicVoices;
+            if (ImGui.Checkbox("Wrap classic voice text in SSML (emphasis / prosody / trailing break)", ref useSsml))
+            {
+                cfg.UseSsmlForClassicVoices = useSsml;
+                changed = true;
+            }
+
+            if (cfg.UseSsmlForClassicVoices)
+            {
+                var emphLevels = GoogleCloudTtsProvider.SsmlEmphasisLevels.ToArray();
+                var emphIdx = Math.Max(0, Array.FindIndex(emphLevels, e => string.Equals(e, cfg.SsmlEmphasisLevel, StringComparison.OrdinalIgnoreCase)));
+                if (ImGui.Combo("SSML Emphasis", ref emphIdx, emphLevels, emphLevels.Length))
+                {
+                    cfg.SsmlEmphasisLevel = emphLevels[emphIdx];
+                    changed = true;
+                }
+
+                var breakMs = cfg.SsmlTrailingBreakMs;
+                if (ImGui.SliderInt("SSML Trailing Break (ms)", ref breakMs, 0, 500))
+                {
+                    cfg.SsmlTrailingBreakMs = breakMs;
+                    changed = true;
+                }
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(cfg.VoiceName))
+        {
+            ImGui.TextDisabled("SSML is skipped automatically for Gemini / Chirp / Journey / Studio voices (not supported by Google).");
+        }
+
+        var useCastProfile = cfg.UseSeparateCastBarProfile;
+        if (ImGui.Checkbox("Use separate delivery profile for enemy cast-bar callouts", ref useCastProfile))
+        {
+            cfg.UseSeparateCastBarProfile = useCastProfile;
+            changed = true;
+        }
+
+        if (cfg.UseSeparateCastBarProfile)
+        {
+            using var indent = ImRaii.PushIndent();
+            ImGui.TextDisabled("Applies to Siren enemy cast-bar callouts; Cactbot / Test Speak / IPC use the main settings above.");
+
+            if (isGeminiVoice)
+            {
+                var castPrompt = cfg.CastBarStylePrompt;
+                if (ImGui.InputText("Cast-Bar Style Prompt##GoogleCastPrompt", ref castPrompt, 256))
+                {
+                    cfg.CastBarStylePrompt = castPrompt;
+                    changed = true;
+                }
+
+                ImGui.TextDisabled("Presets:");
+                for (var p = 0; p < GoogleCloudTtsProvider.TonePresets.Count; p++)
+                {
+                    var (label, presetPrompt) = GoogleCloudTtsProvider.TonePresets[p];
+                    ImGui.SameLine();
+                    if (ImGui.SmallButton($"{label}##GoogleCastTone{p}"))
+                    {
+                        cfg.CastBarStylePrompt = presetPrompt;
+                        changed = true;
+                    }
+                }
+            }
+
+            var castRate = cfg.CastBarSpeakingRate;
+            if (ImGui.SliderFloat("Cast-Bar Speaking Rate", ref castRate, 0.25f, 4.0f, "%.2f"))
+            {
+                cfg.CastBarSpeakingRate = castRate;
+                changed = true;
+            }
+
+            var castPitch = cfg.CastBarPitch;
+            if (ImGui.SliderFloat("Cast-Bar Pitch (semitones)", ref castPitch, -20.0f, 20.0f, "%.1f"))
+            {
+                cfg.CastBarPitch = castPitch;
+                changed = true;
             }
         }
 
@@ -2228,7 +2322,7 @@ public sealed class ConfigWindow : Window, IDisposable
         using (ImRaii.Disabled(!norm.Enabled))
         {
             var acronyms = norm.EnableAcronymPreset;
-            if (ImGui.Checkbox("Acronyms preset (AoE -> A-O-E, KB -> knockback, CW/CCW, TB, LB, HP, DPS, etc.)", ref acronyms))
+            if (ImGui.Checkbox("Acronyms preset (AoE -> AOE, KB -> knockback, CW/CCW, TB, LB, HP, DPS, etc.)", ref acronyms))
             {
                 norm.EnableAcronymPreset = acronyms;
                 changed = true;

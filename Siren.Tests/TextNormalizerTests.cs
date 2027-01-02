@@ -9,10 +9,10 @@ public sealed class TextNormalizerTests
     private readonly TextNormalizer normalizer = new();
 
     [Theory]
-    [InlineData("AOE", "A-O-E")]
-    [InlineData("aoe", "A-O-E")]
-    [InlineData("AoE", "A-O-E")]
-    [InlineData("Big AoEs!", "Big A-O-Es!")]
+    [InlineData("AOE", "AOE")]
+    [InlineData("aoe", "AOE")]
+    [InlineData("AoE", "AOE")]
+    [InlineData("Big AoEs!", "Big AOEs!")]
     public void NormalizesAoeVariantsIdenticallyWithoutExpandingE(string input, string expected)
     {
         var result = normalizer.Normalize(input, new TtsNormalizationConfig());
@@ -54,7 +54,7 @@ public sealed class TextNormalizerTests
     public void NormalizesArrowsAndSymbols()
     {
         var config = new TtsNormalizationConfig();
-        Assert.Equal("A-O-E, then Go northeast or north or south, dodge knockback!",
+        Assert.Equal("AOE, then Go northeast or north or south, dodge knockback!",
             normalizer.Normalize("AoE => Go NE or N/S, dodge KB!", config));
         Assert.Equal("Get Left or West", normalizer.Normalize("<= Get Left/West", config));
         Assert.Equal("Get Right or East", normalizer.Normalize("Get Right/East =>", config));
